@@ -8,8 +8,9 @@ HTTP_TIMEOUT = 20
 DEFAULT_STATION = "KRAX"
 CROP_GEOMETRY = "600x470+0+40"
 GIF_DELAY = 12  # centiseconds (120ms per frame)
-THRESHOLD_PCT = 4
-MORPH_KERNEL = "Diamond:1"
+
+NWS_BG_WHITE = (254, 254, 254)
+NWS_BG_WATER = [(194, 234, 240), (194, 233, 239)]  # varies by 1 unit between frames
 
 USER_AGENT = "nws-radar-sync/3.0 (+dashboard)"
 HTTP_HEADERS = {
@@ -32,6 +33,26 @@ GRUVBOX = {
     "light2": (235, 219, 178), # #ebdbb2
     "red":    (204, 36, 29),   # #cc241d
 }
+
+# Full Gruvbox 16-color palette for weather remapping (dark + bright variants)
+GRUVBOX_WEATHER = [
+    (204, 36,  29),   # red
+    (251, 73,  52),   # bright red
+    (215, 153, 33),   # yellow/orange
+    (250, 189, 47),   # bright yellow
+    (152, 151, 26),   # green
+    (184, 187, 38),   # bright green
+    (104, 157, 106),  # aqua
+    (142, 192, 124),  # bright aqua
+    (69,  133, 136),  # blue
+    (131, 165, 152),  # bright blue
+    (177, 98,  134),  # purple
+    (211, 134, 155),  # bright purple
+    (214, 93,  14),   # orange
+    (254, 128, 25),   # bright orange
+    (235, 219, 178),  # light (fg)
+    (80,  73,  69),   # dark3 (dim)
+]
 
 # Legacy fuzz rules (kept for reference; LUT approach is preferred)
 BASEMAP_RULES = [

@@ -126,6 +126,36 @@ def _build_and_apply_lut(img):
     return Image.fromarray(out), lut
 
 
+def generate_skeleton(station, dirs):
+    """Generate a skeleton overlay from the dark basemap.
+
+    Makes Gruvbox background colors (#1d2021 and #282828) transparent,
+    leaving only text, roads, and county lines as opaque pixels on a
+    transparent background.
+    """
+    station = station.upper()
+    dark_path = dirs["work"] / f"{station}_dark_basemap.png"
+    skel_path = dirs["work"] / f"{station}_skeleton.png"
+
+    if not dark_path.exists():
+        raise FileNotFoundError(f"Dark basemap not found: {dark_path}")
+
+    img = Image.open(dark_path).convert("RGBA")
+    arr = np.array(img)
+    rgb = arr[:, :, :3]
+
+    bg0 = np.array(GRUVBOX["dark0"], dtype=np.uint8)
+    bg1 = np.array(GRUVBOX["dark1"], dtype=np.uint8)
+
+    mask_bg0 = np.all(rgb == bg0, axis=2)
+    mask_bg1 = np.all(rgb == bg1, axis=2)
+    arr[mask_bg0 | mask_bg1, 3] = 0
+
+    Image.fromarray(arr).save(skel_path)
+    log.info("Saved skeleton: %s", skel_path)
+    return skel_path
+
+
 def restyle_basemap(clean_frame, station, dirs, crop=True):
     """Restyle a clean-sky NWS frame into a Gruvbox dark basemap.
     Saves clean + dark basemap to work/. Returns dark basemap path.
@@ -139,12 +169,19 @@ def restyle_basemap(clean_frame, station, dirs, crop=True):
     dark_dest = dirs["work"] / f"{station}_dark_basemap.png"
 
     if crop:
-        r = subprocess.run(
-            ["magick", str(clean_frame), "-crop", CROP_GEOMETRY, "+repage", str(clean_dest)],
-            capture_output=True, timeout=30,
-        )
-        if r.returncode != 0:
-            raise RuntimeError(f"Failed to crop: {r.stderr.decode()}")
+        src = Image.open(clean_frame)
+        # Skip crop if source is already the target size (600x470)
+        if src.size == (600, 470):
+            log.info("Source already 600x470, skipping crop")
+            shutil.copy2(clean_frame, clean_dest)
+        else:
+            r = subprocess.run(
+                ["magick", str(clean_frame), "-crop", CROP_GEOMETRY, "+repage", str(clean_dest)],
+                capture_output=True, timeout=30,
+            )
+            if r.returncode != 0:
+                raise RuntimeError(f"Failed to crop: {r.stderr.decode()}")
+        src.close()
     else:
         shutil.copy2(clean_frame, clean_dest)
 
@@ -154,4 +191,6 @@ def restyle_basemap(clean_frame, station, dirs, crop=True):
 
     log.info("Saved clean basemap: %s", clean_dest)
     log.info("Saved dark basemap: %s  (%d colors mapped)", dark_dest, len(lut))
+
+    generate_skeleton(station, dirs)
     return dark_dest
