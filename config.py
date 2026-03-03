@@ -24,7 +24,16 @@ LISTING_RE = re.compile(
     r"(\d{2})-([A-Za-z]{3})-(\d{4})\s+(\d{2}):(\d{2})\s+\d+"
 )
 
-# (target, fill, fuzz%) — applied in order
+# Gruvbox palette (RGB tuples)
+GRUVBOX = {
+    "dark0":  (29, 32, 33),    # #1d2021
+    "dark1":  (40, 40, 40),    # #282828
+    "dark3":  (80, 73, 69),    # #504945
+    "light2": (235, 219, 178), # #ebdbb2
+    "red":    (204, 36, 29),   # #cc241d
+}
+
+# Legacy fuzz rules (kept for reference; LUT approach is preferred)
 BASEMAP_RULES = [
     ("#FEFEFE", "#1d2021", 8.0),   # white bg → dark
     ("#C8E6FF", "#282828", 12.0),   # water → dark1
