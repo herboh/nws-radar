@@ -1,74 +1,41 @@
 """Phase 3: Assemble processed frames into a looping GIF."""
 
-from __future__ import annotations
-
 import logging
-import os
 import subprocess
-import tempfile
-from pathlib import Path
 
-from config import GIF_DELAY, GIF_LOOP, Dirs
+from config import GIF_DELAY
+from fetch import _atomic_write
 
 log = logging.getLogger(__name__)
 
 
-def assemble_gif(station: str, dirs: Dirs) -> Path | None:
-    """Assemble output frames into a looping GIF.
-
-    Returns the GIF path on success, None if no frames or unchanged.
-    """
-    dirs.ensure()
+def assemble_gif(station, dirs):
+    """Assemble output frames into a looping GIF. Returns path or None."""
     station = station.upper()
+    gif_path = dirs["output"] / f"{station}_loop.gif"
 
-    gif_path = dirs.output / f"{station}_loop.gif"
-
-    # Gather frames sorted alphabetically (= chronologically)
-    frames = sorted(dirs.output_frames.glob(f"{station}_*.png"))
+    frames = sorted(dirs["output_frames"].glob(f"{station}_*.png"))
     if not frames:
         log.warning("No processed frames to assemble")
         return None
 
-    # Skip reassembly if GIF is newer than all frames
+    # Skip if GIF is newer than all frames
     if gif_path.exists():
         gif_mtime = gif_path.stat().st_mtime
-        newest_frame = max(f.stat().st_mtime for f in frames)
-        if gif_mtime >= newest_frame:
+        if gif_mtime >= max(f.stat().st_mtime for f in frames):
             log.info("GIF is up to date (%d frames)", len(frames))
             return gif_path
 
     log.info("Assembling %d frames into %s", len(frames), gif_path.name)
-
-    cmd = [
-        "magick",
-        "-delay", str(GIF_DELAY),
-        "-loop", str(GIF_LOOP),
-        *[str(f) for f in frames],
-        "-layers", "Optimize",
-        "gif:-",
-    ]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        log.error("GIF assembly timed out")
-        return None
-
+    result = subprocess.run(
+        ["magick", "-delay", str(GIF_DELAY), "-loop", "0",
+         *[str(f) for f in frames], "-layers", "Optimize", "gif:-"],
+        capture_output=True, timeout=120,
+    )
     if result.returncode != 0:
         log.error("GIF assembly failed: %s", result.stderr.decode(errors="replace"))
         return None
 
-    # Atomic write
-    fd, tmp_path = tempfile.mkstemp(dir=dirs.output, suffix=".tmp")
-    try:
-        os.write(fd, result.stdout)
-        os.close(fd)
-        os.rename(tmp_path, gif_path)
-    except Exception:
-        os.close(fd)
-        os.unlink(tmp_path)
-        raise
-
-    size_kb = gif_path.stat().st_size / 1024
-    log.info("Wrote %s (%.1f KB, %d frames)", gif_path.name, size_kb, len(frames))
+    _atomic_write(result.stdout, gif_path)
+    log.info("Wrote %s (%.1f KB, %d frames)", gif_path.name, gif_path.stat().st_size / 1024, len(frames))
     return gif_path
