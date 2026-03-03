@@ -29,18 +29,17 @@ _D_TEXT = np.array(GRUVBOX["light2"], dtype=float)
 _D_RED = np.array(GRUVBOX["red"], dtype=float)
 
 _SAT_THRESH = 0.10  # below this → neutral
-_WEATHER_SAT = 0.25  # saturated non-red/water hues → weather
 
 
-def _hue_sat(r, g, b):
-    """Return (hue 0-360, saturation 0-1) from RGB."""
+def _classify(r, g, b):
+    """Classify pixel as 'neutral', 'red', or 'blue' by HSV hue/saturation."""
     mx = max(r, g, b)
     mn = min(r, g, b)
     if mx == 0:
-        return 0.0, 0.0
+        return "neutral"
     sat = (mx - mn) / mx
-    if sat == 0:
-        return 0.0, 0.0
+    if sat < _SAT_THRESH:
+        return "neutral"
     d = mx - mn
     if mx == r:
         h = 60 * (((g - b) / d) % 6)
@@ -48,27 +47,6 @@ def _hue_sat(r, g, b):
         h = 60 * ((b - r) / d + 2)
     else:
         h = 60 * ((r - g) / d + 4)
-    return h, sat
-
-
-def _classify(r, g, b, weather_aware=False):
-    """Classify pixel by HSV hue/saturation.
-
-    Returns 'neutral', 'red', 'blue', or (if weather_aware) 'weather'.
-    Weather = greens, yellows, saturated blues from radar echoes.
-    """
-    h, sat = _hue_sat(r, g, b)
-    if sat < _SAT_THRESH:
-        return "neutral"
-
-    if weather_aware and sat >= _WEATHER_SAT:
-        # Green/teal/yellow radar echoes (hue 40–170)
-        if 40 <= h <= 170:
-            return "weather"
-        # Saturated blue radar echoes (hue 170–250, higher sat than water)
-        if 170 < h < 250:
-            return "weather"
-
     if h < 40 or h > 330:
         return "red"
     if 150 < h < 250:
@@ -90,15 +68,10 @@ def _lerp(a, b, t):
     return np.clip(a * (1.0 - t) + b * t, 0, 255).astype(np.uint8)
 
 
-def _remap_color(r, g, b, weather_aware=False):
-    """Map one original basemap color to its Gruvbox dark equivalent.
-    If weather_aware, radar echo colors are returned unchanged.
-    """
-    cat = _classify(r, g, b, weather_aware=weather_aware)
+def _remap_color(r, g, b):
+    """Map one original basemap color to its Gruvbox dark equivalent."""
+    cat = _classify(r, g, b)
     px = np.array([r, g, b], dtype=float)
-
-    if cat == "weather":
-        return (r, g, b)
 
     if cat == "neutral":
         # t=0 → black (text) → light text;  t=1 → white (bg) → dark bg
@@ -128,22 +101,18 @@ def _remap_color(r, g, b, weather_aware=False):
         return tuple(_lerp(_D_TEXT, _D_WATER, alpha))
 
 
-def apply_lut(img, weather_aware=False):
-    """Remap image colors via LUT. Returns new PIL Image.
-
-    weather_aware=False  → restyle basemap (remap everything)
-    weather_aware=True   → restyle radar frame (preserve weather echoes)
-    """
+def _build_and_apply_lut(img):
+    """Build a color LUT from unique pixels and apply it. Returns new Image."""
     arr = np.array(img)
     flat = arr.reshape(-1, 3)
     unique = np.unique(flat, axis=0)
-    log.info("Mapping %d unique colors (weather_aware=%s)", len(unique), weather_aware)
+    log.info("Mapping %d unique colors", len(unique))
 
     # Build LUT dict: (r,g,b) → (nr,ng,nb)
     lut = {}
     for rgb in unique:
         key = (int(rgb[0]), int(rgb[1]), int(rgb[2]))
-        lut[key] = _remap_color(*key, weather_aware=weather_aware)
+        lut[key] = _remap_color(*key)
 
     # Vectorised application via integer key lookup
     keys = flat[:, 0].astype(np.int32) * 65536 + flat[:, 1].astype(np.int32) * 256 + flat[:, 2].astype(np.int32)
@@ -154,7 +123,7 @@ def apply_lut(img, weather_aware=False):
         lookup[idx] = v_rgb
 
     out = lookup[keys].reshape(arr.shape)
-    return Image.fromarray(out)
+    return Image.fromarray(out), lut
 
 
 def restyle_basemap(clean_frame, station, dirs, crop=True):
@@ -180,9 +149,9 @@ def restyle_basemap(clean_frame, station, dirs, crop=True):
         shutil.copy2(clean_frame, clean_dest)
 
     img = Image.open(clean_dest).convert("RGB")
-    dark_img = apply_lut(img, weather_aware=False)
+    dark_img, lut = _build_and_apply_lut(img)
     dark_img.save(dark_dest)
 
     log.info("Saved clean basemap: %s", clean_dest)
-    log.info("Saved dark basemap: %s", dark_dest)
+    log.info("Saved dark basemap: %s  (%d colors mapped)", dark_dest, len(lut))
     return dark_dest
