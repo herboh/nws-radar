@@ -1,136 +1,193 @@
-"""Phase 2: 3-layer composite pipeline.
-
-Each output frame = three layers stacked:
-  3. Skeleton  (top)    — text, roads, county lines (RGBA, transparent bg)
-  2. Weather   (middle) — radar echoes from raw frame (RGBA, transparent bg)
-  1. Dark base (bottom) — full dark basemap, opaque
-"""
+"""MRMS processing pipeline: GRIB crop -> colorize -> composite."""
 
 import io
 import logging
+import re
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 
-import numpy as np
 from PIL import Image
 
-from config import GRUVBOX_WEATHER, NWS_BG_WATER, NWS_BG_WHITE
-from fetch import _atomic_write
+from config import BBOX_360, CLR_FILE, FRAME_H, FRAME_W, MRMS_NODATA
+from fetch import frame_name
+from util import atomic_write
 
 log = logging.getLogger(__name__)
 
-# Pre-compute weather palette as float array for distance calc
-_PALETTE = np.array(GRUVBOX_WEATHER, dtype=float)
+_PIPELINE_TIMEOUT = 120
+_MRMS_STEM_RE = re.compile(r"^MRMS_(\d{4}-\d{2}-\d{2}-\d{6})$")
+_MRMS_SOURCE_RE = re.compile(
+    r"^MRMS_MergedBaseReflectivity_00\.50_(\d{8}-\d{6})$"
+)
 
 
-def _extract_weather(raw_path):
-    """Load raw NWS frame, make background pixels transparent.
-
-    White bg (254,254,254) and water bg pixels become transparent.
-    Everything else (weather echoes, text, roads) stays opaque.
-    """
-    img = Image.open(raw_path).convert("RGBA")
-    arr = np.array(img)
-    rgb = arr[:, :, :3]
-
-    # Exact match for white background
-    white = np.array(NWS_BG_WHITE, dtype=np.uint8)
-    mask = np.all(rgb == white, axis=2)
-
-    # Tolerance match for water background (handles 1-unit drift)
-    for water_color in NWS_BG_WATER:
-        wc = np.array(water_color, dtype=np.int16)
-        diff = np.abs(rgb.astype(np.int16) - wc)
-        mask |= np.all(diff <= 2, axis=2)
-
-    arr[mask, 3] = 0
-    return Image.fromarray(arr)
-
-
-def _remap_weather(weather_rgba):
-    """Remap opaque weather pixel colors to nearest Gruvbox palette entry.
-
-    Transparent pixels are left unchanged. Uses Euclidean distance in RGB.
-    """
-    arr = np.array(weather_rgba)
-    alpha = arr[:, :, 3]
-    rgb = arr[:, :, :3]
-
-    opaque = alpha > 0
-    if not opaque.any():
-        return weather_rgba
-
-    opaque_pixels = rgb[opaque].astype(float)
-
-    # Find unique opaque colors for efficient LUT
-    flat = opaque_pixels.reshape(-1, 3)
-    unique = np.unique(flat.astype(np.uint8), axis=0)
-    log.info("Remapping %d unique weather colors", len(unique))
-
-    # Build LUT: for each unique color, find nearest palette entry
-    lut = {}
-    for u in unique:
-        key = (int(u[0]), int(u[1]), int(u[2]))
-        dists = np.sum((_PALETTE - u.astype(float)) ** 2, axis=1)
-        nearest = _PALETTE[np.argmin(dists)].astype(np.uint8)
-        lut[key] = (int(nearest[0]), int(nearest[1]), int(nearest[2]))
-
-    # Apply via vectorized integer key lookup
-    opaque_flat = rgb[opaque]
-    keys = (opaque_flat[:, 0].astype(np.int32) * 65536
-            + opaque_flat[:, 1].astype(np.int32) * 256
-            + opaque_flat[:, 2].astype(np.int32))
-    max_key = int(keys.max()) if len(keys) > 0 else 0
-    lookup = np.zeros((max_key + 1, 3), dtype=np.uint8)
-    for k_rgb, v_rgb in lut.items():
-        idx = k_rgb[0] * 65536 + k_rgb[1] * 256 + k_rgb[2]
-        if idx <= max_key:
-            lookup[idx] = v_rgb
-
-    rgb[opaque] = lookup[keys]
-    arr[:, :, :3] = rgb
-    return Image.fromarray(arr)
-
-
-def _composite_frame(raw_path, dark_basemap, skeleton, output_path):
-    """Build one output frame via 3-layer composite."""
-    weather = _extract_weather(raw_path)
-    weather = _remap_weather(weather)
-
-    base = dark_basemap.copy()
-    base.paste(weather, mask=weather.split()[3])
-    base.paste(skeleton, mask=skeleton.split()[3])
-
-    buf = io.BytesIO()
-    base.save(buf, format="PNG")
-    _atomic_write(buf.getvalue(), output_path)
-    return True
-
-
-def process_frames(station, dirs):
-    """Process raw frames that don't yet have output counterparts."""
-    station = station.upper()
-    dark_path = dirs["work"] / f"{station}_dark_basemap.png"
-    skel_path = dirs["work"] / f"{station}_skeleton.png"
-
-    if not dark_path.exists() or not skel_path.exists():
-        raise FileNotFoundError(
-            "Basemap/skeleton not found. Run 'restyle-basemap' first."
+def _timestamp_from_grib(grib_path):
+    """Extract UTC datetime from known MRMS grib filename patterns."""
+    stem = grib_path.stem
+    match = _MRMS_STEM_RE.match(stem)
+    if match:
+        return datetime.strptime(match.group(1), "%Y-%m-%d-%H%M%S").replace(
+            tzinfo=timezone.utc
         )
 
-    dark_basemap = Image.open(dark_path).convert("RGBA")
-    skeleton = Image.open(skel_path).convert("RGBA")
+    match = _MRMS_SOURCE_RE.match(stem)
+    if match:
+        return datetime.strptime(match.group(1), "%Y%m%d-%H%M%S").replace(
+            tzinfo=timezone.utc
+        )
 
-    raw_frames = sorted(dirs["raw"].glob(f"{station}_*.png"))
-    new = []
-    for raw in raw_frames:
-        out = dirs["output_frames"] / raw.name
-        if out.exists():
-            continue
+    return datetime.fromtimestamp(grib_path.stat().st_mtime, tz=timezone.utc)
+
+
+def _run_cmd(cmd):
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=_PIPELINE_TIMEOUT)
+    if result.returncode != 0:
+        stderr = result.stderr.strip() or result.stdout.strip()
+        raise RuntimeError(f"Command failed ({' '.join(cmd)}): {stderr}")
+
+
+def _resolve_clr_path():
+    configured = Path(CLR_FILE)
+    if configured.is_absolute() and configured.exists():
+        return configured
+
+    local = Path(__file__).resolve().parent / CLR_FILE
+    if local.exists():
+        return local
+
+    cwd = Path.cwd() / CLR_FILE
+    if cwd.exists():
+        return cwd
+
+    raise FileNotFoundError(f"Color relief file not found: {CLR_FILE}")
+
+
+def _crop_grib(grib_path, out_tif):
+    """Crop MRMS grib in native 0-360 lon space and set nodata."""
+    cmd = [
+        "gdal_translate",
+        "-q",
+        "-projwin",
+        str(BBOX_360["west"]),
+        str(BBOX_360["north"]),
+        str(BBOX_360["east"]),
+        str(BBOX_360["south"]),
+        "-a_nodata",
+        str(MRMS_NODATA),
+        str(grib_path),
+        str(out_tif),
+    ]
+    _run_cmd(cmd)
+
+
+def _colorize(tif_path, out_png, clr_file):
+    """Apply GDAL color-relief and preserve alpha."""
+    cmd = [
+        "gdaldem",
+        "color-relief",
+        "-q",
+        "-alpha",
+        "-nearest_color_entry",
+        "-of",
+        "PNG",
+        str(tif_path),
+        str(clr_file),
+        str(out_png),
+    ]
+    _run_cmd(cmd)
+
+
+def _resize_weather(png_path):
+    """Resize weather image to target output dimensions."""
+    with Image.open(png_path).convert("RGBA") as weather:
+        return weather.resize((FRAME_W, FRAME_H), Image.NEAREST)
+
+
+def _composite(weather, basemap, skeleton):
+    """Composite basemap + weather + skeleton."""
+    canvas = basemap.copy()
+    canvas.paste(weather, mask=weather.split()[3])
+    canvas.paste(skeleton, mask=skeleton.split()[3])
+    return canvas
+
+
+def render_weather_overlay(grib_path, dirs):
+    """Render weather-only PNG for bbox/projwin calibration."""
+    grib_path = Path(grib_path)
+    clr_file = _resolve_clr_path()
+    tif_path = dirs["tmp"] / "projwin_test.tif"
+    png_path = dirs["tmp"] / "projwin_test.png"
+    out_path = dirs["work"] / "projwin_test_weather.png"
+
+    try:
+        _crop_grib(grib_path, tif_path)
+        _colorize(tif_path, png_path, clr_file)
+        weather = _resize_weather(png_path)
+        buf = io.BytesIO()
+        weather.save(buf, format="PNG")
+        atomic_write(buf.getvalue(), out_path)
+        return out_path
+    finally:
+        for tmp in (tif_path, png_path):
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def process_grib(grib_path, dt, dirs, basemap, skeleton):
+    """Process one grib file into final output frame."""
+    output_path = dirs["output_frames"] / frame_name(dt)
+    if output_path.exists():
+        return None
+
+    clr_file = _resolve_clr_path()
+    tif_path = dirs["tmp"] / f"{grib_path.stem}.crop.tif"
+    png_path = dirs["tmp"] / f"{grib_path.stem}.weather.png"
+
+    try:
+        _crop_grib(grib_path, tif_path)
+        _colorize(tif_path, png_path, clr_file)
+        weather = _resize_weather(png_path)
+        composed = _composite(weather, basemap, skeleton)
+
+        buf = io.BytesIO()
+        composed.save(buf, format="PNG")
+        atomic_write(buf.getvalue(), output_path)
+        return output_path
+    finally:
+        for tmp in (tif_path, png_path):
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def process_frames(dirs):
+    """Process all grib files in work/grib into output frames."""
+    basemap_path = dirs["work"] / "dark_basemap.png"
+    skeleton_path = dirs["work"] / "skeleton.png"
+    if not basemap_path.exists() or not skeleton_path.exists():
+        raise FileNotFoundError(
+            "Basemap or skeleton not found. Run 'generate-basemap' first."
+        )
+
+    with Image.open(basemap_path).convert("RGBA") as basemap_img:
+        basemap = basemap_img.copy()
+    with Image.open(skeleton_path).convert("RGBA") as skeleton_img:
+        skeleton = skeleton_img.copy()
+
+    processed = []
+    for grib_path in sorted(dirs["grib"].glob("*.grib2")):
+        dt = _timestamp_from_grib(grib_path)
         try:
-            if _composite_frame(raw, dark_basemap, skeleton, out):
-                log.info("Processed %s", raw.name)
-                new.append(raw.name)
+            output_path = process_grib(grib_path, dt, dirs, basemap, skeleton)
+            if output_path is None:
+                continue
+            processed.append(output_path.name)
+            log.info("Processed %s -> %s", grib_path.name, output_path.name)
         except Exception:
-            log.warning("Skipped %s", raw.name, exc_info=True)
+            log.warning("Failed processing %s", grib_path.name, exc_info=True)
 
-    log.info("Processed %d new frames", len(new))
-    return new
+    return processed

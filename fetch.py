@@ -1,105 +1,139 @@
-"""Phase 1: Fetch radar frames from NWS."""
+"""Fetch MRMS GRIB2 files from AWS S3."""
 
+import gzip
 import logging
-import os
+import re
 import subprocess
-import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
-from urllib.request import Request, urlopen
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from config import CROP_GEOMETRY, HTTP_HEADERS, HTTP_TIMEOUT, LISTING_RE, NWS_BASE
+from config import S3_BUCKET, S3_PREFIX
+from util import atomic_write
 
 log = logging.getLogger(__name__)
 
+_AWS_LS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+(\S+)$")
+_FILENAME_RE = re.compile(
+    r"^MRMS_MergedBaseReflectivity_00\.50_(\d{8}-\d{6})\.grib2\.gz$"
+)
 
-def parse_listing(html, station):
-    """Parse NWS autoindex HTML for frame entries.
-    Returns list of (gif_filename, utc_datetime) sorted oldest-first.
-    """
-    prefix = station.upper() + "_"
+
+def frame_name(dt):
+    """MRMS_YYYY-MM-DD-HHMMSS.png"""
+    return f"MRMS_{dt.strftime('%Y-%m-%d-%H%M%S')}.png"
+
+
+def _grib_name(dt):
+    return f"MRMS_{dt.strftime('%Y-%m-%d-%H%M%S')}.grib2"
+
+
+def _run_aws_ls(prefix):
+    cmd = [
+        "aws",
+        "s3",
+        "ls",
+        "--no-sign-request",
+        f"s3://{S3_BUCKET}/{prefix}",
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(f"aws s3 ls failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def _parse_listing(prefix, output):
     entries = []
-    for m in LISTING_RE.finditer(html):
-        filename = m.group(1)
-        if "_loop" in filename or not filename.startswith(prefix):
+    for line in output.splitlines():
+        match = _AWS_LS_RE.match(line.strip())
+        if not match:
             continue
-        dt = datetime.strptime(
-            f"{m.group(2)}-{m.group(3)}-{m.group(4)} {m.group(5)}:{m.group(6)}",
-            "%d-%b-%Y %H:%M",
-        ).replace(tzinfo=timezone.utc)
-        entries.append((filename, dt))
-    entries.sort(key=lambda e: e[1])
+        filename = match.group(1)
+        stamp_match = _FILENAME_RE.match(filename)
+        if not stamp_match:
+            continue
+        dt = datetime.strptime(stamp_match.group(1), "%Y%m%d-%H%M%S").replace(
+            tzinfo=timezone.utc
+        )
+        key = f"{prefix}{filename}"
+        entries.append((key, dt))
+    entries.sort(key=lambda item: item[1])
     return entries
 
 
-def frame_name(station, dt):
-    """STATION_YYYY-MM-DD-HHMM.png"""
-    return f"{station.upper()}_{dt.strftime('%Y-%m-%d-%H%M')}.png"
+def list_available(date_str=None):
+    """Return available MRMS keys/timestamps for one UTC date."""
+    if date_str is None:
+        date_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+
+    prefix = f"{S3_PREFIX}/{date_str}/"
+    output = _run_aws_ls(prefix)
+    return _parse_listing(prefix, output)
 
 
-def _atomic_write(data, dest):
-    """Write bytes to dest via temp file + rename."""
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
-    try:
-        os.write(fd, data)
-        os.close(fd)
-        os.rename(tmp, dest)
-    except Exception:
-        os.close(fd)
-        os.unlink(tmp)
-        raise
+def _candidate_dates():
+    now = datetime.now(timezone.utc).date()
+    return [
+        now.strftime("%Y%m%d"),
+        (now - timedelta(days=1)).strftime("%Y%m%d"),
+    ]
 
 
-def _download_frame(station, gif_filename, dt, dirs):
-    """Download one GIF, convert to cropped PNG, save to raw/. Returns filename or None."""
-    local = frame_name(station, dt)
-    dest = dirs["raw"] / local
-    if dest.exists():
-        return None
-
-    url = f"{NWS_BASE}{gif_filename}?ts={dt.strftime('%Y%m%d%H%M00')}"
-    req = Request(url, headers={**HTTP_HEADERS, "Accept": "image/gif,*/*;q=0.8"})
-    try:
-        with urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            gif_data = resp.read()
-    except Exception:
-        log.warning("Failed to download %s", url, exc_info=True)
-        return None
-
-    result = subprocess.run(
-        ["magick", "gif:-", "-crop", CROP_GEOMETRY, "+repage", "png:-"],
-        input=gif_data, capture_output=True, timeout=30,
-    )
+def _download_grib(key, dest):
+    """Download and gunzip a single .grib2.gz object to a .grib2 file."""
+    cmd = [
+        "aws",
+        "s3",
+        "cp",
+        "--no-sign-request",
+        f"s3://{S3_BUCKET}/{key}",
+        "-",
+    ]
+    result = subprocess.run(cmd, capture_output=True, timeout=120)
     if result.returncode != 0:
-        log.warning("magick failed for %s: %s", gif_filename, result.stderr.decode())
-        return None
+        stderr = result.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"aws s3 cp failed for {key}: {stderr}")
 
-    _atomic_write(result.stdout, dest)
-    log.info("Saved %s", local)
-    return local
+    data = gzip.decompress(result.stdout)
+    atomic_write(data, dest)
 
 
-def fetch_frames(station, dirs):
-    """Fetch new frames from NWS. Returns list of newly downloaded filenames."""
-    url = NWS_BASE
-    req = Request(url, headers={**HTTP_HEADERS, "Accept": "text/html,*/*;q=0.8"})
-    with urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-        html = resp.read().decode("utf-8", errors="replace")
-
-    entries = parse_listing(html, station)
-    if not entries:
-        log.warning("No frames found for station %s", station)
+def fetch_latest(dirs, count=1):
+    """Fetch latest N MRMS files and return list of (datetime, local_grib_path)."""
+    if count < 1:
         return []
-    log.info("Listing has %d frames for %s", len(entries), station)
 
-    new = []
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = [pool.submit(_download_frame, station, f, dt, dirs) for f, dt in entries]
-        for fut in as_completed(futures):
-            name = fut.result()
-            if name:
-                new.append(name)
+    entries = []
+    for date_str in _candidate_dates():
+        try:
+            entries.extend(list_available(date_str))
+        except Exception:
+            log.warning("Failed listing for %s", date_str, exc_info=True)
 
-    new.sort()
-    log.info("Downloaded %d new frames", len(new))
-    return new
+    if not entries:
+        log.warning("No MRMS files found in S3 listing")
+        return []
+
+    entries.sort(key=lambda item: item[1])
+    selected = entries[-count:]
+    fetched = []
+
+    for key, dt in selected:
+        out_frame = dirs["output_frames"] / frame_name(dt)
+        if out_frame.exists():
+            log.debug("Skipping %s (output frame already exists)", out_frame.name)
+            continue
+
+        grib_path = dirs["grib"] / _grib_name(dt)
+        if grib_path.exists():
+            fetched.append((dt, grib_path))
+            continue
+
+        try:
+            _download_grib(key, grib_path)
+            log.info("Fetched %s", Path(key).name)
+            fetched.append((dt, grib_path))
+        except Exception:
+            log.warning("Failed to fetch %s", key, exc_info=True)
+
+    fetched.sort(key=lambda item: item[0])
+    return fetched
