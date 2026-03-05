@@ -7,9 +7,19 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
-from config import CLR_FILE, MRMS_NODATA, ZOOM_LEVELS
+from config import (
+    CLR_FILE,
+    ENABLE_DENOISE,
+    MRMS_NODATA,
+    SPATIAL_FILTER_WINDOW,
+    SPATIAL_MIN_NEIGHBORS,
+    TEMPORAL_FILTER_WINDOW,
+    TEMPORAL_SOFT_NEIGHBORS,
+    ZOOM_LEVELS,
+)
 from fetch import frame_name
 from util import atomic_write
 
@@ -18,8 +28,78 @@ log = logging.getLogger(__name__)
 _PIPELINE_TIMEOUT = 120
 _MRMS_STEM_RE = re.compile(r"^MRMS_(\d{4}-\d{2}-\d{2}-\d{6})$")
 _MRMS_SOURCE_RE = re.compile(
-    r"^MRMS_MergedBaseReflectivity_00\.50_(\d{8}-\d{6})$"
+    r"^MRMS_MergedBaseReflectivity(?:QC)?_00\.50_(\d{8}-\d{6})$"
 )
+
+
+def _box_sum(mask, window_size):
+    """Fast neighborhood sums for a binary mask using integral image."""
+    if window_size <= 1:
+        return mask.astype(np.int32)
+
+    radius = window_size // 2
+    padded = np.pad(mask.astype(np.int32), radius, mode="constant", constant_values=0)
+    integral = (
+        np.pad(padded, ((1, 0), (1, 0)), mode="constant", constant_values=0)
+        .cumsum(0)
+        .cumsum(1)
+    )
+    return (
+        integral[window_size:, window_size:]
+        - integral[:-window_size, window_size:]
+        - integral[window_size:, :-window_size]
+        + integral[:-window_size, :-window_size]
+    )
+
+
+def _latest_prior_weather(weather_dir, current_name):
+    candidates = [
+        path for path in weather_dir.glob("MRMS_*.png") if path.name < current_name
+    ]
+    return max(candidates, default=None)
+
+
+def _load_alpha_mask(path):
+    with Image.open(path).convert("RGBA") as image:
+        alpha = np.array(image, dtype=np.uint8)[:, :, 3]
+    return alpha > 0
+
+
+def _denoise_weather(weather_img, weather_dir, current_name):
+    """Apply spatial/temporal coherence filtering to reduce radar speckle."""
+    if not ENABLE_DENOISE:
+        return weather_img
+
+    rgba = np.array(weather_img, dtype=np.uint8)
+    alpha = rgba[:, :, 3]
+    mask = alpha > 0
+    if not np.any(mask):
+        return weather_img
+
+    spatial_window = (
+        SPATIAL_FILTER_WINDOW
+        if SPATIAL_FILTER_WINDOW % 2 == 1
+        else SPATIAL_FILTER_WINDOW + 1
+    )
+    temporal_window = (
+        TEMPORAL_FILTER_WINDOW
+        if TEMPORAL_FILTER_WINDOW % 2 == 1
+        else TEMPORAL_FILTER_WINDOW + 1
+    )
+
+    spatial_support = _box_sum(mask, spatial_window)
+    keep = mask & (spatial_support >= SPATIAL_MIN_NEIGHBORS)
+
+    prior = _latest_prior_weather(weather_dir, current_name)
+    if prior is not None:
+        prev_mask = _load_alpha_mask(prior)
+        temporal_support = _box_sum(prev_mask, temporal_window)
+        persisted = temporal_support > 0
+        coherent_now = spatial_support >= TEMPORAL_SOFT_NEIGHBORS
+        keep = keep & (coherent_now | persisted)
+
+    rgba[~keep, 3] = 0
+    return Image.fromarray(rgba, mode="RGBA")
 
 
 def _timestamp_from_grib(grib_path):
@@ -41,7 +121,9 @@ def _timestamp_from_grib(grib_path):
 
 
 def _run_cmd(cmd):
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=_PIPELINE_TIMEOUT)
+    result = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=_PIPELINE_TIMEOUT
+    )
     if result.returncode != 0:
         stderr = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(f"Command failed ({' '.join(cmd)}): {stderr}")
@@ -101,10 +183,11 @@ def _colorize(tif_path, out_png, clr_file):
 def _resize_weather(png_path, width, height):
     """Resize weather image to target dimensions."""
     with Image.open(png_path).convert("RGBA") as weather:
-        return weather.resize((width, height), Image.NEAREST)
+        return weather.resize((width, height), Image.Resampling.NEAREST)
 
 
 # -- Stage 1: Extract weather-only transparent PNGs per zoom --
+
 
 def extract_weather(grib_path, dt, dirs, zoom_name):
     """Extract weather-only transparent PNG for one grib at one zoom level."""
@@ -124,6 +207,7 @@ def extract_weather(grib_path, dt, dirs, zoom_name):
         _crop_grib(grib_path, tif_path, bbox)
         _colorize(tif_path, png_path, clr_file)
         weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
+        weather = _denoise_weather(weather, dirs[f"weather_{zoom_name}"], fname)
 
         buf = io.BytesIO()
         weather.save(buf, format="PNG")
@@ -157,13 +241,16 @@ def extract_all_weather(dirs, grib_paths=None):
                     log.info("Weather %s: %s", zoom_name, result.name)
             except Exception:
                 log.warning(
-                    "Failed weather extract %s/%s", zoom_name, grib_path.name,
+                    "Failed weather extract %s/%s",
+                    zoom_name,
+                    grib_path.name,
                     exc_info=True,
                 )
     return extracted
 
 
 # -- Stage 2: Composite full frames (basemap + weather + skeleton) --
+
 
 def compose_frame(weather_path, dirs, zoom_name):
     """Composite basemap + weather + skeleton into a full review frame."""
@@ -224,7 +311,10 @@ def compose_all_frames(dirs, weather_paths=None):
 
         for weather_path in candidates:
             frame_path = dirs[f"frames_{zoom_name}"] / weather_path.name
-            if frame_path.exists() and frame_path.stat().st_mtime >= weather_path.stat().st_mtime:
+            if (
+                frame_path.exists()
+                and frame_path.stat().st_mtime >= weather_path.stat().st_mtime
+            ):
                 continue
             try:
                 result = compose_frame(weather_path, dirs, zoom_name)
@@ -233,7 +323,9 @@ def compose_all_frames(dirs, weather_paths=None):
                     log.info("Composed %s: %s", zoom_name, result.name)
             except Exception:
                 log.warning(
-                    "Failed compose %s/%s", zoom_name, weather_path.name,
+                    "Failed compose %s/%s",
+                    zoom_name,
+                    weather_path.name,
                     exc_info=True,
                 )
     return composed
@@ -241,9 +333,11 @@ def compose_all_frames(dirs, weather_paths=None):
 
 # -- Test helper (single grib, weather-only) --
 
+
 def render_weather_overlay(grib_path, dirs, zoom_name=None):
     """Render weather-only PNG for bbox/projwin calibration."""
     from config import DEFAULT_ZOOM
+
     if zoom_name is None:
         zoom_name = DEFAULT_ZOOM
 
@@ -259,6 +353,7 @@ def render_weather_overlay(grib_path, dirs, zoom_name=None):
         _crop_grib(grib_path, tif_path, bbox)
         _colorize(tif_path, png_path, clr_file)
         weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
+        weather = _denoise_weather(weather, dirs[f"weather_{zoom_name}"], out_path.name)
         buf = io.BytesIO()
         weather.save(buf, format="PNG")
         atomic_write(buf.getvalue(), out_path)

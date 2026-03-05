@@ -15,8 +15,23 @@ _COASTLINE_SHP = _DATA_ROOT / "ne_10m_coastline" / "ne_10m_coastline.shp"
 _LAKES_SHP = _DATA_ROOT / "ne_10m_lakes" / "ne_10m_lakes.shp"
 _ROADS_SHP = _DATA_ROOT / "ne_10m_roads" / "ne_10m_roads.shp"
 _STATES_SHP = _DATA_ROOT / "cb_2022_us_state_500k" / "cb_2022_us_state_500k.shp"
-_COUNTIES_SHP = _DATA_ROOT / "cb_2022_us_county_500k" / "cb_2022_us_county_500k.shp"
-_MAJOR_ROAD_TYPES = {"Major Highway", "Secondary Highway", "Beltway", "Bypass"}
+_MAJOR_ROAD_TYPES = {
+    "Major Highway",
+    "Secondary Highway",
+    "Beltway",
+    "Bypass",
+    "Expressway",
+    "Major Road",
+}
+_ROAD_MAX_SCALERANK = 4
+_CITY_LABELS = [
+    ("Washington", -77.0369, 38.9072),
+    ("Charlotte", -80.8431, 35.2271),
+    ("Raleigh", -78.6382, 35.7796),
+    ("Richmond", -77.4360, 37.5407),
+    ("Norfolk", -76.2859, 36.8508),
+    ("Atlanta", -84.3880, 33.7490),
+]
 
 
 def _rgb01(rgb):
@@ -39,7 +54,12 @@ def _resolve_shapefile(path, category=None, name=None):
         if resolved.exists():
             return resolved
     except Exception:
-        log.warning("Unable to resolve Natural Earth dataset %s/%s", category, name, exc_info=True)
+        log.warning(
+            "Unable to resolve Natural Earth dataset %s/%s",
+            category,
+            name,
+            exc_info=True,
+        )
     return None
 
 
@@ -61,6 +81,33 @@ def _load_geometries(path, clip_geom, attr_filter=None):
             continue
         geometries.append(geometry)
     return geometries
+
+
+def _road_filter(attrs):
+    road_type = attrs.get("type") or attrs.get("fclass")
+    if road_type not in _MAJOR_ROAD_TYPES:
+        return False
+
+    scalerank = attrs.get("scalerank")
+    if scalerank is None:
+        return True
+    try:
+        return int(scalerank) <= _ROAD_MAX_SCALERANK
+    except (TypeError, ValueError):
+        return True
+
+
+def _cities_for_bbox(bbox, limit=3):
+    cities = []
+    for name, lon, lat in _CITY_LABELS:
+        if (
+            bbox["west"] <= lon <= bbox["east"]
+            and bbox["south"] <= lat <= bbox["north"]
+        ):
+            cities.append((name, lon, lat))
+        if len(cities) == limit:
+            break
+    return cities
 
 
 def generate_basemap(dirs, zoom_name):
@@ -104,13 +151,16 @@ def generate_basemap(dirs, zoom_name):
         _resolve_shapefile(_COASTLINE_SHP, "physical", "coastline"),
         clip_geom,
     )
-    counties = _load_geometries(_resolve_shapefile(_COUNTIES_SHP), clip_geom)
-    states = _load_geometries(_resolve_shapefile(_STATES_SHP), clip_geom)
+    states = _load_geometries(
+        _resolve_shapefile(_STATES_SHP, "cultural", "admin_1_states_provinces_lines"),
+        clip_geom,
+    )
     roads = _load_geometries(
         _resolve_shapefile(_ROADS_SHP, "cultural", "roads"),
         clip_geom,
-        attr_filter=lambda attrs: attrs.get("type") in _MAJOR_ROAD_TYPES,
+        attr_filter=_road_filter,
     )
+    cities = _cities_for_bbox(bbox)
 
     if lakes:
         ax.add_geometries(
@@ -130,23 +180,14 @@ def generate_basemap(dirs, zoom_name):
             linewidth=0.4,
             zorder=2,
         )
-    if counties:
-        ax.add_geometries(
-            counties,
-            projection,
-            facecolor="none",
-            edgecolor=_rgb01(GRUVBOX["dark3"]),
-            linewidth=0.3,
-            zorder=3,
-        )
     if states:
         ax.add_geometries(
             states,
             projection,
             facecolor="none",
             edgecolor=_rgb01(GRUVBOX["light2"]),
-            linewidth=0.8,
-            zorder=4,
+            linewidth=1.0,
+            zorder=3,
         )
     if roads:
         ax.add_geometries(
@@ -154,8 +195,28 @@ def generate_basemap(dirs, zoom_name):
             projection,
             facecolor="none",
             edgecolor=_rgb01(GRUVBOX["red"]),
-            linewidth=0.6,
+            linewidth=0.45,
+            zorder=4,
+        )
+    for name, lon, lat in cities:
+        ax.plot(
+            lon,
+            lat,
+            marker="o",
+            markersize=2.2,
+            markeredgewidth=0,
+            color=_rgb01(GRUVBOX["light2"]),
+            transform=projection,
             zorder=5,
+        )
+        ax.text(
+            lon + 0.06,
+            lat + 0.03,
+            name,
+            color=_rgb01(GRUVBOX["light2"]),
+            fontsize=7,
+            transform=projection,
+            zorder=6,
         )
 
     out_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
@@ -163,12 +224,12 @@ def generate_basemap(dirs, zoom_name):
     plt.close(fig)
 
     log.info(
-        "Saved basemap %s: %s (counties=%d states=%d roads=%d lakes=%d coast=%d)",
+        "Saved basemap %s: %s (states=%d roads=%d cities=%d lakes=%d coast=%d)",
         zoom_name,
         out_path,
-        len(counties),
         len(states),
         len(roads),
+        len(cities),
         len(lakes),
         len(coastline),
     )

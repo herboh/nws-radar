@@ -3,7 +3,7 @@
 from pathlib import Path
 
 S3_BUCKET = "noaa-mrms-pds"
-S3_PREFIX = "CONUS/MergedBaseReflectivity_00.50"
+S3_PREFIX = "CONUS/MergedBaseReflectivityQC_00.50"
 
 ZOOM_LEVELS = {
     "eastern_us": {
@@ -38,6 +38,13 @@ POLL_INTERVAL = 120
 
 GIF_DELAY = 12  # centiseconds (120ms per frame)
 
+# Weather post-processing
+ENABLE_DENOISE = True
+SPATIAL_FILTER_WINDOW = 5
+SPATIAL_MIN_NEIGHBORS = 4
+TEMPORAL_FILTER_WINDOW = 7
+TEMPORAL_SOFT_NEIGHBORS = 6
+
 GRUVBOX = {
     "dark0": (29, 32, 33),  # #1d2021
     "dark1": (40, 40, 40),  # #282828
@@ -45,7 +52,6 @@ GRUVBOX = {
     "light2": (235, 219, 178),  # #ebdbb2
     "red": (204, 36, 29),  # #cc241d
 }
-
 
 
 def make_dirs(data_dir, zoom_levels=None):
@@ -73,10 +79,15 @@ def make_dirs(data_dir, zoom_levels=None):
 
     ensure = ["work", "grib", "tmp", "output", "archive"]
     for zoom in zoom_levels:
-        ensure.extend([
-            f"weather_{zoom}", f"frames_{zoom}",
-            f"basemap_{zoom}", f"gif_{zoom}", f"archive_{zoom}",
-        ])
+        ensure.extend(
+            [
+                f"weather_{zoom}",
+                f"frames_{zoom}",
+                f"basemap_{zoom}",
+                f"gif_{zoom}",
+                f"archive_{zoom}",
+            ]
+        )
 
     for key in ensure:
         dirs[key].mkdir(parents=True, exist_ok=True)

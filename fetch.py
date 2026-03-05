@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 
 _AWS_LS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+(\S+)$")
 _FILENAME_RE = re.compile(
-    r"^MRMS_MergedBaseReflectivity_00\.50_(\d{8}-\d{6})\.grib2\.gz$"
+    r"^MRMS_MergedBaseReflectivity(?:QC)?_00\.50_(\d{8}-\d{6})\.grib2\.gz$"
 )
 
 
