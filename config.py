@@ -2,8 +2,6 @@
 
 from pathlib import Path
 
-REGION_NAME = "KRAX"
-
 S3_BUCKET = "noaa-mrms-pds"
 S3_PREFIX = "CONUS/MergedBaseReflectivity_00.50"
 

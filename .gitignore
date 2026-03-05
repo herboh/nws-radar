@@ -3,3 +3,6 @@ output/
 archive/
 __pycache__/
 *.pyc
+*.grib2
+*.grib2.gz
+*.aux.xml
