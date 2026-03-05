@@ -31,12 +31,22 @@ def _parse_zooms(zoom_arg):
 
 def _run_cycle(dirs, fetch_count):
     from assemble import assemble_all_gifs, archive_all_daily
-    from fetch import fetch_latest
+    from fetch import fetch_latest, frame_name
     from process import compose_all_frames, extract_all_weather
 
     fetched = fetch_latest(dirs, count=fetch_count)
-    extracted = extract_all_weather(dirs)
-    composed = compose_all_frames(dirs)
+    fetched_gribs = [grib_path for _, grib_path in fetched]
+    extracted = extract_all_weather(dirs, grib_paths=fetched_gribs)
+
+    compose_candidates = set(extracted)
+    for dt, _ in fetched:
+        fname = frame_name(dt)
+        for zoom_name in dirs["zoom_levels"]:
+            weather_path = dirs[f"weather_{zoom_name}"] / fname
+            if weather_path.exists():
+                compose_candidates.add(weather_path)
+
+    composed = compose_all_frames(dirs, weather_paths=compose_candidates)
     gifs = assemble_all_gifs(dirs)
     archived = archive_all_daily(dirs)
     return fetched, extracted, composed, gifs, archived

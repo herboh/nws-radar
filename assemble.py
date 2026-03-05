@@ -11,6 +11,7 @@ from util import atomic_write
 log = logging.getLogger(__name__)
 
 _FRAME_RE = re.compile(r"^MRMS_(\d{4}-\d{2}-\d{2}-\d{6})\.png$")
+_GRIB_RE = re.compile(r"^MRMS_(\d{4}-\d{2}-\d{2}-\d{6})\.grib2$")
 
 
 def _run_magick(frames):
@@ -42,6 +43,15 @@ def _frame_timestamp(frame_path):
     return datetime.strptime(match.group(1), "%Y-%m-%d-%H%M%S").replace(
         tzinfo=timezone.utc
     )
+
+
+def _grib_timestamp(grib_path):
+    match = _GRIB_RE.match(grib_path.name)
+    if match:
+        return datetime.strptime(match.group(1), "%Y-%m-%d-%H%M%S").replace(
+            tzinfo=timezone.utc
+        )
+    return datetime.fromtimestamp(grib_path.stat().st_mtime, tz=timezone.utc)
 
 
 def assemble_gif(dirs, zoom_name):
@@ -94,6 +104,13 @@ def archive_daily(dirs, zoom_name):
             continue
         groups.setdefault(dt.date(), []).append(weather_file)
 
+    gribs_by_day = {}
+    for grib_file in sorted(dirs["grib"].glob("*.grib2")):
+        dt = _grib_timestamp(grib_file)
+        if dt.date() >= today:
+            continue
+        gribs_by_day.setdefault(dt.date(), []).append(grib_file)
+
     archived = []
     for day in sorted(groups):
         weather_files = groups[day]
@@ -124,6 +141,10 @@ def archive_daily(dirs, zoom_name):
 
         # Clean up weather files for archived days
         for f in weather_files:
+            f.unlink(missing_ok=True)
+
+        # Clean up source gribs for archived days.
+        for f in gribs_by_day.get(day, []):
             f.unlink(missing_ok=True)
 
         archived.append(gif_path)

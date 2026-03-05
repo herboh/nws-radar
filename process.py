@@ -137,10 +137,17 @@ def extract_weather(grib_path, dt, dirs, zoom_name):
                 pass
 
 
-def extract_all_weather(dirs):
-    """Extract weather-only PNGs for all gribs across all zoom levels."""
+def extract_all_weather(dirs, grib_paths=None):
+    """Extract weather-only PNGs for specified gribs across all zoom levels."""
+    if grib_paths is None:
+        grib_paths = sorted(dirs["grib"].glob("*.grib2"))
+    else:
+        grib_paths = sorted(Path(path) for path in grib_paths)
+
     extracted = []
-    for grib_path in sorted(dirs["grib"].glob("*.grib2")):
+    for grib_path in grib_paths:
+        if not grib_path.exists():
+            continue
         dt = _timestamp_from_grib(grib_path)
         for zoom_name in dirs["zoom_levels"]:
             try:
@@ -192,8 +199,17 @@ def compose_frame(weather_path, dirs, zoom_name):
     return frame_path
 
 
-def compose_all_frames(dirs):
-    """Composite all weather PNGs into full frames for all zoom levels."""
+def compose_all_frames(dirs, weather_paths=None):
+    """Composite weather PNGs into full frames for all zoom levels."""
+    weather_by_zoom = {zoom_name: [] for zoom_name in dirs["zoom_levels"]}
+    if weather_paths is not None:
+        for weather_path in weather_paths:
+            weather_path = Path(weather_path)
+            for zoom_name in dirs["zoom_levels"]:
+                if weather_path.parent == dirs[f"weather_{zoom_name}"]:
+                    weather_by_zoom[zoom_name].append(weather_path)
+                    break
+
     composed = []
     for zoom_name in dirs["zoom_levels"]:
         basemap_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
@@ -201,7 +217,15 @@ def compose_all_frames(dirs):
             log.warning("Skipping compose for %s (no basemap)", zoom_name)
             continue
 
-        for weather_path in sorted(dirs[f"weather_{zoom_name}"].glob("MRMS_*.png")):
+        if weather_paths is None:
+            candidates = sorted(dirs[f"weather_{zoom_name}"].glob("MRMS_*.png"))
+        else:
+            candidates = sorted(weather_by_zoom[zoom_name])
+
+        for weather_path in candidates:
+            frame_path = dirs[f"frames_{zoom_name}"] / weather_path.name
+            if frame_path.exists() and frame_path.stat().st_mtime >= weather_path.stat().st_mtime:
+                continue
             try:
                 result = compose_frame(weather_path, dirs, zoom_name)
                 if result:
