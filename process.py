@@ -253,7 +253,7 @@ def extract_all_weather(dirs, grib_paths=None):
 
 
 def compose_frame(weather_path, dirs, zoom_name):
-    """Composite basemap + weather + skeleton into a full review frame."""
+    """Composite basemap + weather + overlays into a full review frame."""
     frame_path = dirs[f"frames_{zoom_name}"] / weather_path.name
 
     if frame_path.exists():
@@ -264,6 +264,7 @@ def compose_frame(weather_path, dirs, zoom_name):
 
     basemap_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
     skeleton_path = dirs[f"basemap_{zoom_name}"] / "skeleton.png"
+    city_overlay_path = dirs[f"basemap_{zoom_name}"] / "city_overlay.png"
     if not basemap_path.exists() or not skeleton_path.exists():
         raise FileNotFoundError(
             f"Basemap/skeleton not found for {zoom_name}. Run 'generate-basemap' first."
@@ -273,12 +274,18 @@ def compose_frame(weather_path, dirs, zoom_name):
         basemap = bm.copy()
     with Image.open(skeleton_path).convert("RGBA") as sk:
         skeleton = sk.copy()
+    city_overlay = None
+    if city_overlay_path.exists():
+        with Image.open(city_overlay_path).convert("RGBA") as co:
+            city_overlay = co.copy()
     with Image.open(weather_path).convert("RGBA") as wt:
         weather = wt.copy()
 
     canvas = basemap.copy()
     canvas.paste(weather, mask=weather.split()[3])
     canvas.paste(skeleton, mask=skeleton.split()[3])
+    if city_overlay is not None:
+        canvas.paste(city_overlay, mask=city_overlay.split()[3])
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")

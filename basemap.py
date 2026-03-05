@@ -308,6 +308,54 @@ def generate_basemap(dirs, zoom_name):
             linewidth=road_style["linewidth"],
             zorder=4,
         )
+
+    out_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
+    fig.savefig(out_path, dpi=dpi, facecolor=fig.get_facecolor(), pad_inches=0)
+    plt.close(fig)
+
+    log.info(
+        "Saved basemap %s: %s (states=%d roads=%d city_targets=%d lakes=%d coast=%d)",
+        zoom_name,
+        out_path,
+        len(states),
+        len(roads),
+        len(cities),
+        len(lakes),
+        len(coastline),
+    )
+    return out_path
+
+
+def generate_city_overlay(dirs, zoom_name):
+    """Render transparent city markers + labels for top-layer compositing."""
+    try:
+        import cartopy.crs as ccrs
+        from matplotlib import patheffects
+        from matplotlib import pyplot as plt
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "generate-basemap requires cartopy, matplotlib, and shapely."
+        ) from exc
+
+    zoom_cfg = ZOOM_LEVELS[zoom_name]
+    bbox = zoom_cfg["bbox"]
+    width = zoom_cfg["width"]
+    height = zoom_cfg["height"]
+    city_style = _CITY_STYLE_BY_ZOOM.get(zoom_name, _CITY_STYLE_BY_ZOOM["southeast"])
+    cities = _cities_for_bbox(bbox, zoom_name)
+
+    projection = ccrs.PlateCarree()
+    dpi = 100
+    fig = plt.figure(figsize=(width / dpi, height / dpi), dpi=dpi)
+    fig.patch.set_alpha(0)
+    ax = fig.add_axes([0, 0, 1, 1], projection=projection)
+    ax.set_axis_off()
+    ax.patch.set_alpha(0)
+    ax.set_extent(
+        [bbox["west"], bbox["east"], bbox["south"], bbox["north"]],
+        crs=projection,
+    )
+
     for name, lon, lat in cities:
         ax.plot(
             lon,
@@ -317,32 +365,31 @@ def generate_basemap(dirs, zoom_name):
             markeredgewidth=0,
             color=_rgb01(GRUVBOX["light2"]),
             transform=projection,
-            zorder=5,
+            zorder=1,
         )
-        ax.text(
+        text = ax.text(
             lon + city_style["dx"],
             lat + city_style["dy"],
             name,
             color=_rgb01(GRUVBOX["light2"]),
             fontsize=city_style["fontsize"],
             transform=projection,
-            zorder=6,
+            zorder=2,
+        )
+        text.set_path_effects(
+            [
+                patheffects.Stroke(
+                    linewidth=1.25,
+                    foreground=_rgb01(GRUVBOX["dark0_hard"]),
+                ),
+                patheffects.Normal(),
+            ]
         )
 
-    out_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
-    fig.savefig(out_path, dpi=dpi, facecolor=fig.get_facecolor(), pad_inches=0)
+    out_path = dirs[f"basemap_{zoom_name}"] / "city_overlay.png"
+    fig.savefig(out_path, dpi=dpi, transparent=True, pad_inches=0)
     plt.close(fig)
-
-    log.info(
-        "Saved basemap %s: %s (states=%d roads=%d cities=%d lakes=%d coast=%d)",
-        zoom_name,
-        out_path,
-        len(states),
-        len(roads),
-        len(cities),
-        len(lakes),
-        len(coastline),
-    )
+    log.info("Saved city overlay %s: %s (cities=%d)", zoom_name, out_path, len(cities))
     return out_path
 
 
@@ -368,10 +415,11 @@ def generate_skeleton(dirs, zoom_name):
 
 
 def generate_all_basemaps(dirs):
-    """Generate basemap and skeleton for all configured zoom levels."""
+    """Generate basemap artifacts for all configured zoom levels."""
     results = []
     for zoom_name in dirs["zoom_levels"]:
         basemap_path = generate_basemap(dirs, zoom_name)
         skeleton_path = generate_skeleton(dirs, zoom_name)
+        generate_city_overlay(dirs, zoom_name)
         results.append((zoom_name, basemap_path, skeleton_path))
     return results
