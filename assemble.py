@@ -44,61 +44,100 @@ def _frame_timestamp(frame_path):
     )
 
 
-def assemble_gif(dirs):
-    """Assemble newest MRMS frames into output/MRMS_loop.gif."""
-    gif_path = dirs["output"] / "MRMS_loop.gif"
-    frames = sorted(dirs["output_frames"].glob("MRMS_*.png"))
+def assemble_gif(dirs, zoom_name):
+    """Assemble newest composed frames into a loop GIF for one zoom level."""
+    gif_path = dirs[f"gif_{zoom_name}"] / "MRMS_loop.gif"
+    frames_dir = dirs[f"frames_{zoom_name}"]
+    frames = sorted(frames_dir.glob("MRMS_*.png"))
     if not frames:
-        log.warning("No processed frames to assemble")
+        log.warning("No composed frames for %s", zoom_name)
         return None
 
     frames = frames[-WINDOW_SIZE:]
     if gif_path.exists():
         gif_mtime = gif_path.stat().st_mtime
         if gif_mtime >= max(frame.stat().st_mtime for frame in frames):
-            log.info("MRMS_loop.gif already up to date (%d frames)", len(frames))
+            log.info("%s loop already up to date (%d frames)", zoom_name, len(frames))
             return gif_path
 
     gif_data = _run_magick(frames)
     atomic_write(gif_data, gif_path)
-    log.info("Wrote %s (%d frames)", gif_path.name, len(frames))
+    log.info("Wrote %s %s (%d frames)", zoom_name, gif_path.name, len(frames))
     return gif_path
 
 
-def archive_daily(dirs):
-    """Archive completed UTC days into archive/YYYY/MM/DD.gif and purge frame PNGs."""
+def assemble_all_gifs(dirs):
+    """Assemble loop GIFs for all zoom levels."""
+    results = []
+    for zoom_name in dirs["zoom_levels"]:
+        try:
+            gif_path = assemble_gif(dirs, zoom_name)
+            if gif_path:
+                results.append((zoom_name, gif_path))
+        except Exception:
+            log.warning("Failed GIF assembly for %s", zoom_name, exc_info=True)
+    return results
+
+
+def archive_daily(dirs, zoom_name):
+    """Archive completed UTC days for one zoom level."""
     today = datetime.now(timezone.utc).date()
+    weather_dir = dirs[f"weather_{zoom_name}"]
+    frames_dir = dirs[f"frames_{zoom_name}"]
     groups = {}
 
-    for frame in sorted(dirs["output_frames"].glob("MRMS_*.png")):
-        dt = _frame_timestamp(frame)
+    for weather_file in sorted(weather_dir.glob("MRMS_*.png")):
+        dt = _frame_timestamp(weather_file)
         if dt is None:
             continue
         if dt.date() >= today:
             continue
-        groups.setdefault(dt.date(), []).append(frame)
+        groups.setdefault(dt.date(), []).append(weather_file)
 
     archived = []
     for day in sorted(groups):
-        frames = groups[day]
-        day_dir = dirs["archive"] / day.strftime("%Y") / day.strftime("%m")
+        weather_files = groups[day]
+
+        # Build archive GIF from composed frames (if they exist)
+        composed = [frames_dir / f.name for f in weather_files]
+        composed = [f for f in composed if f.exists()]
+
+        day_dir = dirs[f"archive_{zoom_name}"] / day.strftime("%Y") / day.strftime("%m")
         day_dir.mkdir(parents=True, exist_ok=True)
         gif_path = day_dir / f"{day.strftime('%d')}.gif"
 
-        rebuild = True
-        if gif_path.exists():
-            gif_mtime = gif_path.stat().st_mtime
-            newest_frame_mtime = max(frame.stat().st_mtime for frame in frames)
-            rebuild = gif_mtime < newest_frame_mtime
+        if composed:
+            rebuild = True
+            if gif_path.exists():
+                gif_mtime = gif_path.stat().st_mtime
+                newest_mtime = max(f.stat().st_mtime for f in composed)
+                rebuild = gif_mtime < newest_mtime
 
-        if rebuild:
-            gif_data = _run_magick(frames)
-            atomic_write(gif_data, gif_path)
-            log.info("Archived %s with %d frames", gif_path, len(frames))
+            if rebuild:
+                gif_data = _run_magick(composed)
+                atomic_write(gif_data, gif_path)
+                log.info("Archived %s %s with %d frames", zoom_name, gif_path, len(composed))
 
-        for frame in frames:
-            frame.unlink(missing_ok=True)
+        # Clean up composed frames for archived days
+        for f in composed:
+            f.unlink(missing_ok=True)
+
+        # Clean up weather files for archived days
+        for f in weather_files:
+            f.unlink(missing_ok=True)
 
         archived.append(gif_path)
 
     return archived
+
+
+def archive_all_daily(dirs):
+    """Archive completed UTC days for all zoom levels."""
+    all_archived = []
+    for zoom_name in dirs["zoom_levels"]:
+        try:
+            archived = archive_daily(dirs, zoom_name)
+            all_archived.extend(archived)
+        except Exception:
+            log.warning("Failed daily archive for %s", zoom_name, exc_info=True)
+    return all_archived

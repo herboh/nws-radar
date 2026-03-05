@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from config import BBOX, FRAME_H, FRAME_W, GRUVBOX
+from config import GRUVBOX, ZOOM_LEVELS
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +63,8 @@ def _load_geometries(path, clip_geom, attr_filter=None):
     return geometries
 
 
-def generate_basemap(dirs):
-    """Render and save the themed geographic basemap."""
+def generate_basemap(dirs, zoom_name):
+    """Render and save the themed geographic basemap for a zoom level."""
     try:
         import cartopy.crs as ccrs
         from matplotlib import pyplot as plt
@@ -74,10 +74,15 @@ def generate_basemap(dirs):
             "generate-basemap requires cartopy, matplotlib, and shapely."
         ) from exc
 
+    zoom_cfg = ZOOM_LEVELS[zoom_name]
+    bbox = zoom_cfg["bbox"]
+    width = zoom_cfg["width"]
+    height = zoom_cfg["height"]
+
     projection = ccrs.PlateCarree()
     dpi = 100
     fig = plt.figure(
-        figsize=(FRAME_W / dpi, FRAME_H / dpi),
+        figsize=(width / dpi, height / dpi),
         dpi=dpi,
         facecolor=_rgb01(GRUVBOX["dark0"]),
     )
@@ -85,11 +90,11 @@ def generate_basemap(dirs):
     ax.set_axis_off()
     ax.patch.set_facecolor(_rgb01(GRUVBOX["dark0"]))
     ax.set_extent(
-        [BBOX["west"], BBOX["east"], BBOX["south"], BBOX["north"]],
+        [bbox["west"], bbox["east"], bbox["south"], bbox["north"]],
         crs=projection,
     )
 
-    clip_geom = box(BBOX["west"], BBOX["south"], BBOX["east"], BBOX["north"])
+    clip_geom = box(bbox["west"], bbox["south"], bbox["east"], bbox["north"])
 
     lakes = _load_geometries(
         _resolve_shapefile(_LAKES_SHP, "physical", "lakes"),
@@ -153,12 +158,13 @@ def generate_basemap(dirs):
             zorder=5,
         )
 
-    out_path = dirs["work"] / "dark_basemap.png"
+    out_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
     fig.savefig(out_path, dpi=dpi, facecolor=fig.get_facecolor(), pad_inches=0)
     plt.close(fig)
 
     log.info(
-        "Saved basemap: %s (counties=%d states=%d roads=%d lakes=%d coast=%d)",
+        "Saved basemap %s: %s (counties=%d states=%d roads=%d lakes=%d coast=%d)",
+        zoom_name,
         out_path,
         len(counties),
         len(states),
@@ -169,10 +175,10 @@ def generate_basemap(dirs):
     return out_path
 
 
-def generate_skeleton(dirs):
+def generate_skeleton(dirs, zoom_name):
     """Create transparent skeleton layer from dark basemap."""
-    dark_path = dirs["work"] / "dark_basemap.png"
-    skel_path = dirs["work"] / "skeleton.png"
+    dark_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
+    skel_path = dirs[f"basemap_{zoom_name}"] / "skeleton.png"
     if not dark_path.exists():
         raise FileNotFoundError(f"Dark basemap not found: {dark_path}")
 
@@ -186,5 +192,15 @@ def generate_skeleton(dirs):
     arr[mask_bg, 3] = 0
 
     Image.fromarray(arr).save(skel_path)
-    log.info("Saved skeleton: %s", skel_path)
+    log.info("Saved skeleton %s: %s", zoom_name, skel_path)
     return skel_path
+
+
+def generate_all_basemaps(dirs):
+    """Generate basemap and skeleton for all configured zoom levels."""
+    results = []
+    for zoom_name in dirs["zoom_levels"]:
+        basemap_path = generate_basemap(dirs, zoom_name)
+        skeleton_path = generate_skeleton(dirs, zoom_name)
+        results.append((zoom_name, basemap_path, skeleton_path))
+    return results

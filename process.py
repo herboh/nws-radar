@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from config import BBOX_360, CLR_FILE, FRAME_H, FRAME_W, MRMS_NODATA
+from config import CLR_FILE, MRMS_NODATA, ZOOM_LEVELS, bbox_to_360
 from fetch import frame_name
 from util import atomic_write
 
@@ -63,16 +63,16 @@ def _resolve_clr_path():
     raise FileNotFoundError(f"Color relief file not found: {CLR_FILE}")
 
 
-def _crop_grib(grib_path, out_tif):
+def _crop_grib(grib_path, out_tif, bbox_360):
     """Crop MRMS grib in native 0-360 lon space and set nodata."""
     cmd = [
         "gdal_translate",
         "-q",
         "-projwin",
-        str(BBOX_360["west"]),
-        str(BBOX_360["north"]),
-        str(BBOX_360["east"]),
-        str(BBOX_360["south"]),
+        str(bbox_360["west"]),
+        str(bbox_360["north"]),
+        str(bbox_360["east"]),
+        str(bbox_360["south"]),
         "-a_nodata",
         str(MRMS_NODATA),
         str(grib_path),
@@ -98,32 +98,143 @@ def _colorize(tif_path, out_png, clr_file):
     _run_cmd(cmd)
 
 
-def _resize_weather(png_path):
-    """Resize weather image to target output dimensions."""
+def _resize_weather(png_path, width, height):
+    """Resize weather image to target dimensions."""
     with Image.open(png_path).convert("RGBA") as weather:
-        return weather.resize((FRAME_W, FRAME_H), Image.NEAREST)
+        return weather.resize((width, height), Image.NEAREST)
 
 
-def _composite(weather, basemap, skeleton):
-    """Composite basemap + weather + skeleton."""
+# -- Stage 1: Extract weather-only transparent PNGs per zoom --
+
+def extract_weather(grib_path, dt, dirs, zoom_name):
+    """Extract weather-only transparent PNG for one grib at one zoom level."""
+    zoom_cfg = ZOOM_LEVELS[zoom_name]
+    fname = frame_name(dt)
+    weather_path = dirs[f"weather_{zoom_name}"] / fname
+
+    if weather_path.exists():
+        return None
+
+    clr_file = _resolve_clr_path()
+    b360 = bbox_to_360(zoom_cfg["bbox"])
+    tif_path = dirs["tmp"] / f"{grib_path.stem}.{zoom_name}.crop.tif"
+    png_path = dirs["tmp"] / f"{grib_path.stem}.{zoom_name}.weather.png"
+
+    try:
+        _crop_grib(grib_path, tif_path, b360)
+        _colorize(tif_path, png_path, clr_file)
+        weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
+
+        buf = io.BytesIO()
+        weather.save(buf, format="PNG")
+        atomic_write(buf.getvalue(), weather_path)
+        return weather_path
+    finally:
+        for tmp in (tif_path, png_path):
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def extract_all_weather(dirs):
+    """Extract weather-only PNGs for all gribs across all zoom levels."""
+    extracted = []
+    for grib_path in sorted(dirs["grib"].glob("*.grib2")):
+        dt = _timestamp_from_grib(grib_path)
+        for zoom_name in dirs["zoom_levels"]:
+            try:
+                result = extract_weather(grib_path, dt, dirs, zoom_name)
+                if result:
+                    extracted.append(result)
+                    log.info("Weather %s: %s", zoom_name, result.name)
+            except Exception:
+                log.warning(
+                    "Failed weather extract %s/%s", zoom_name, grib_path.name,
+                    exc_info=True,
+                )
+    return extracted
+
+
+# -- Stage 2: Composite full frames (basemap + weather + skeleton) --
+
+def compose_frame(weather_path, dirs, zoom_name):
+    """Composite basemap + weather + skeleton into a full review frame."""
+    frame_path = dirs[f"frames_{zoom_name}"] / weather_path.name
+
+    if frame_path.exists():
+        weather_mtime = weather_path.stat().st_mtime
+        frame_mtime = frame_path.stat().st_mtime
+        if frame_mtime >= weather_mtime:
+            return None
+
+    basemap_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
+    skeleton_path = dirs[f"basemap_{zoom_name}"] / "skeleton.png"
+    if not basemap_path.exists() or not skeleton_path.exists():
+        raise FileNotFoundError(
+            f"Basemap/skeleton not found for {zoom_name}. Run 'generate-basemap' first."
+        )
+
+    with Image.open(basemap_path).convert("RGBA") as bm:
+        basemap = bm.copy()
+    with Image.open(skeleton_path).convert("RGBA") as sk:
+        skeleton = sk.copy()
+    with Image.open(weather_path).convert("RGBA") as wt:
+        weather = wt.copy()
+
     canvas = basemap.copy()
     canvas.paste(weather, mask=weather.split()[3])
     canvas.paste(skeleton, mask=skeleton.split()[3])
-    return canvas
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    atomic_write(buf.getvalue(), frame_path)
+    return frame_path
 
 
-def render_weather_overlay(grib_path, dirs):
+def compose_all_frames(dirs):
+    """Composite all weather PNGs into full frames for all zoom levels."""
+    composed = []
+    for zoom_name in dirs["zoom_levels"]:
+        basemap_path = dirs[f"basemap_{zoom_name}"] / "dark_basemap.png"
+        if not basemap_path.exists():
+            log.warning("Skipping compose for %s (no basemap)", zoom_name)
+            continue
+
+        for weather_path in sorted(dirs[f"weather_{zoom_name}"].glob("MRMS_*.png")):
+            try:
+                result = compose_frame(weather_path, dirs, zoom_name)
+                if result:
+                    composed.append(result)
+                    log.info("Composed %s: %s", zoom_name, result.name)
+            except Exception:
+                log.warning(
+                    "Failed compose %s/%s", zoom_name, weather_path.name,
+                    exc_info=True,
+                )
+    return composed
+
+
+# -- Test helper (single grib, weather-only) --
+
+def render_weather_overlay(grib_path, dirs, zoom_name=None):
     """Render weather-only PNG for bbox/projwin calibration."""
+    from config import DEFAULT_ZOOM
+    if zoom_name is None:
+        zoom_name = DEFAULT_ZOOM
+
     grib_path = Path(grib_path)
+    zoom_cfg = ZOOM_LEVELS[zoom_name]
     clr_file = _resolve_clr_path()
+    b360 = bbox_to_360(zoom_cfg["bbox"])
     tif_path = dirs["tmp"] / "projwin_test.tif"
     png_path = dirs["tmp"] / "projwin_test.png"
-    out_path = dirs["work"] / "projwin_test_weather.png"
+    out_path = dirs["work"] / f"projwin_test_{zoom_name}.png"
 
     try:
-        _crop_grib(grib_path, tif_path)
+        _crop_grib(grib_path, tif_path, b360)
         _colorize(tif_path, png_path, clr_file)
-        weather = _resize_weather(png_path)
+        weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
         buf = io.BytesIO()
         weather.save(buf, format="PNG")
         atomic_write(buf.getvalue(), out_path)
@@ -134,60 +245,3 @@ def render_weather_overlay(grib_path, dirs):
                 tmp.unlink()
             except FileNotFoundError:
                 pass
-
-
-def process_grib(grib_path, dt, dirs, basemap, skeleton):
-    """Process one grib file into final output frame."""
-    output_path = dirs["output_frames"] / frame_name(dt)
-    if output_path.exists():
-        return None
-
-    clr_file = _resolve_clr_path()
-    tif_path = dirs["tmp"] / f"{grib_path.stem}.crop.tif"
-    png_path = dirs["tmp"] / f"{grib_path.stem}.weather.png"
-
-    try:
-        _crop_grib(grib_path, tif_path)
-        _colorize(tif_path, png_path, clr_file)
-        weather = _resize_weather(png_path)
-        composed = _composite(weather, basemap, skeleton)
-
-        buf = io.BytesIO()
-        composed.save(buf, format="PNG")
-        atomic_write(buf.getvalue(), output_path)
-        return output_path
-    finally:
-        for tmp in (tif_path, png_path):
-            try:
-                tmp.unlink()
-            except FileNotFoundError:
-                pass
-
-
-def process_frames(dirs):
-    """Process all grib files in work/grib into output frames."""
-    basemap_path = dirs["work"] / "dark_basemap.png"
-    skeleton_path = dirs["work"] / "skeleton.png"
-    if not basemap_path.exists() or not skeleton_path.exists():
-        raise FileNotFoundError(
-            "Basemap or skeleton not found. Run 'generate-basemap' first."
-        )
-
-    with Image.open(basemap_path).convert("RGBA") as basemap_img:
-        basemap = basemap_img.copy()
-    with Image.open(skeleton_path).convert("RGBA") as skeleton_img:
-        skeleton = skeleton_img.copy()
-
-    processed = []
-    for grib_path in sorted(dirs["grib"].glob("*.grib2")):
-        dt = _timestamp_from_grib(grib_path)
-        try:
-            output_path = process_grib(grib_path, dt, dirs, basemap, skeleton)
-            if output_path is None:
-                continue
-            processed.append(output_path.name)
-            log.info("Processed %s -> %s", grib_path.name, output_path.name)
-        except Exception:
-            log.warning("Failed processing %s", grib_path.name, exc_info=True)
-
-    return processed

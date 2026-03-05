@@ -118,11 +118,6 @@ def fetch_latest(dirs, count=1):
     fetched = []
 
     for key, dt in selected:
-        out_frame = dirs["output_frames"] / frame_name(dt)
-        if out_frame.exists():
-            log.debug("Skipping %s (output frame already exists)", out_frame.name)
-            continue
-
         grib_path = dirs["grib"] / _grib_name(dt)
         if grib_path.exists():
             fetched.append((dt, grib_path))

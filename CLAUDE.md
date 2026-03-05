@@ -2,20 +2,31 @@
 
 ## Project Summary
 
-`nws-radar` now ingests MRMS radar data directly from public AWS S3 (`noaa-mrms-pds`) instead of scraping NWS rendered GIFs.
+`nws-radar` ingests MRMS radar data from public AWS S3 (`noaa-mrms-pds`) and renders Gruvbox-themed radar composites at multiple zoom levels.
 
-Pipeline:
+Pipeline (3-stage):
 
-1. Fetch latest MRMS `.grib2.gz` files from S3.
-2. Decompress to `.grib2`.
-3. Crop with `gdal_translate` using MRMS-native 0-360 longitude bounds.
-4. Colorize with `gdaldem color-relief` using `gruvbox.clr`.
-5. Composite weather over generated basemap + skeleton overlays.
-6. Build rolling loop GIF and UTC daily archive GIFs.
+1. **Fetch**: Download latest MRMS `.grib2.gz` from S3, decompress to `.grib2`.
+2. **Extract**: Crop + colorize per zoom level → transparent weather-only PNGs (archival backbone).
+3. **Compose**: Layer basemap + weather + skeleton → full frames in work dir (for review).
+4. **Assemble**: Build rolling loop GIF and UTC daily archive GIFs from composed frames.
+
+## Zoom Levels
+
+Defined in `config.py` `ZOOM_LEVELS` dict:
+
+| Name | Bounds | Dimensions | Coverage |
+|---|---|---|---|
+| `eastern_us` | -90 to -72, 25 to 45 | 720x800 | VA to FL, Ohio to coast |
+| `southeast` | -85 to -75, 30 to 38 | 640x512 | NC/SC/VA/TN/GA |
+| `central_nc` | -80.5 to -75.5, 33.7 to 37.3 | 600x470 | Central NC (default) |
+| `triangle` | -79.5 to -78.2, 35.5 to 36.3 | 520x320 | Durham/Raleigh/CH |
+
+Use `-z` flag to select: `-z triangle`, `-z central_nc,triangle`, or `-z all` (default).
 
 ## Runtime Requirements
 
-- Python 3.10+
+- Python 3.10+ (use `.venv`)
 - `aws` CLI
 - GDAL CLI tools: `gdal_translate`, `gdaldem`
 - ImageMagick 7: `magick`
@@ -33,22 +44,18 @@ From repo root:
 python main.py --help
 ```
 
-Generate basemap artifacts once:
+Generate basemap artifacts (once per zoom level):
 
 ```bash
-python main.py -d . generate-basemap
-```
-
-Render one weather-only overlay for bbox calibration:
-
-```bash
-python main.py -d . test-projwin
+python main.py -d . generate-basemap          # all zoom levels
+python main.py -d . -z triangle generate-basemap  # single zoom
 ```
 
 Run one full ingest cycle:
 
 ```bash
 python main.py -d . -v run
+python main.py -d . -v -z central_nc run      # single zoom
 ```
 
 Run continuously:
@@ -57,13 +64,13 @@ Run continuously:
 python main.py -d . daemon
 ```
 
-Important: global flags (`-d`, `-v`) must come before the subcommand.
+Important: global flags (`-d`, `-v`, `-z`) must come before the subcommand.
 
 ## CLI Commands
 
-- `run`: one-shot fetch -> process -> assemble -> archive
-- `generate-basemap`: render `work/dark_basemap.png` + `work/skeleton.png`
-- `test-projwin`: generate `work/projwin_test_weather.png` for calibration
+- `run`: one-shot fetch -> extract -> compose -> assemble -> archive
+- `generate-basemap`: render basemap + skeleton per zoom level
+- `test-projwin`: generate weather-only overlay per zoom for calibration
 - `fetch`: download only latest GRIB files
 - `daemon`: run loop every `POLL_INTERVAL` seconds (default `120`)
 
@@ -71,23 +78,28 @@ Important: global flags (`-d`, `-v`) must come before the subcommand.
 
 Within `--data-dir` (default `.`):
 
-- `work/grib/`: downloaded GRIB2 files
-- `work/tmp/`: temporary processing files
-- `work/dark_basemap.png`: themed geographic basemap
-- `work/skeleton.png`: transparent map-feature overlay
-- `work/projwin_test_weather.png`: bbox/projwin test output
-- `output/frames/`: processed frame PNGs (`MRMS_YYYY-MM-DD-HHMMSS.png`)
-- `output/MRMS_loop.gif`: rolling loop GIF (latest `WINDOW_SIZE`, default `30`)
-- `archive/YYYY/MM/DD.gif`: daily UTC archive GIFs
+```
+work/
+  grib/                          # downloaded GRIB2 files (shared across zooms)
+  tmp/                           # temporary GDAL intermediates
+  {zoom}/dark_basemap.png        # themed geographic basemap
+  {zoom}/skeleton.png            # transparent map-feature overlay
+  {zoom}/frames/MRMS_*.png       # composed full frames (basemap+weather+skeleton)
+output/
+  {zoom}/weather/MRMS_*.png      # weather-only transparent PNGs (archive backbone)
+  {zoom}/MRMS_loop.gif           # rolling loop GIF
+archive/
+  {zoom}/YYYY/MM/DD.gif          # daily UTC archive GIFs
+```
 
 ## Code Map
 
 - `main.py`: CLI, orchestration, daemon loop
-- `config.py`: constants (S3 paths, bbox, dimensions, timing)
+- `config.py`: zoom levels, constants (S3 paths, dimensions, timing), `make_dirs()`
 - `fetch.py`: S3 listing/download/decompress logic
-- `process.py`: GDAL crop/colorize + PIL composite
-- `basemap.py`: cartopy rendering + skeleton generation
-- `assemble.py`: rolling GIF + daily archive logic
+- `process.py`: weather extraction (GDAL crop/colorize) + frame composition (PIL)
+- `basemap.py`: cartopy rendering + skeleton generation per zoom
+- `assemble.py`: rolling GIF + daily archive logic per zoom
 - `util.py`: shared atomic write helper
 - `gruvbox.clr`: GDAL color-relief table (`nv` transparent nodata rule)
 
@@ -95,20 +107,22 @@ Within `--data-dir` (default `.`):
 
 Edit `config.py`:
 
+- `ZOOM_LEVELS`: bbox, width, height per zoom level
+- `DEFAULT_ZOOM`: fallback zoom for test-projwin
 - `S3_BUCKET`, `S3_PREFIX`: MRMS product source
-- `BBOX` and `BBOX_360`: geographic crop bounds
-- `FRAME_W`, `FRAME_H`: target output dimensions
-- `WINDOW_SIZE`: loop frame count
-- `POLL_INTERVAL`: daemon cycle interval
+- `WINDOW_SIZE`: loop frame count (default 30)
+- `POLL_INTERVAL`: daemon cycle interval (default 120s)
 - `MRMS_NODATA`: nodata marker applied in GDAL crop
 
 ## Development Notes
 
 - Keep frame naming stable: `MRMS_YYYY-MM-DD-HHMMSS.png` (UTC).
-- Keep MRMS cropping in 0-360 longitude (`BBOX_360`), not -180 to 180.
+- MRMS cropping uses 0-360 longitude space (`bbox_to_360()`), not -180 to 180.
 - Use atomic writes (`util.atomic_write`) for generated artifacts.
-- `fetch_latest()` is intentionally idempotent: existing output frame names are skipped.
-- Basemap/skeleton are required before `process_frames()` succeeds.
+- `fetch_latest()` is idempotent: existing GRIB files are reused.
+- Weather-only PNGs are the archival backbone; composed frames are ephemeral.
+- Basemap/skeleton per zoom required before `compose_all_frames()` succeeds.
+- One GRIB download serves all zoom levels (full CONUS, ~4MB each).
 
 ## Troubleshooting
 
@@ -117,4 +131,6 @@ Edit `config.py`:
 - `Could not connect to the endpoint URL` from `aws s3`:
   transient network/DNS or restricted network environment.
 - Empty loop GIF:
-  check for frames under `output/frames/` and ensure basemap exists.
+  check for composed frames under `work/{zoom}/frames/` and ensure basemap exists.
+- Missing counties/states on `triangle` zoom:
+  local shapefiles for `cb_2022_us_*` aren't bundled; only Natural Earth data auto-downloads.

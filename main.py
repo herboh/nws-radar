@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from config import POLL_INTERVAL, WINDOW_SIZE, make_dirs
+from config import DEFAULT_ZOOM, POLL_INTERVAL, WINDOW_SIZE, ZOOM_LEVELS, make_dirs
 
 
 def _require_bins(*names):
@@ -16,16 +16,30 @@ def _require_bins(*names):
         raise RuntimeError(f"Missing required command(s): {', '.join(missing)}")
 
 
+def _parse_zooms(zoom_arg):
+    """Parse --zoom argument into a list of zoom level names."""
+    if zoom_arg is None or zoom_arg == "all":
+        return list(ZOOM_LEVELS.keys())
+    names = [z.strip() for z in zoom_arg.split(",")]
+    for name in names:
+        if name not in ZOOM_LEVELS:
+            raise ValueError(
+                f"Unknown zoom level '{name}'. Available: {', '.join(ZOOM_LEVELS)}"
+            )
+    return names
+
+
 def _run_cycle(dirs, fetch_count):
-    from assemble import archive_daily, assemble_gif
+    from assemble import assemble_all_gifs, archive_all_daily
     from fetch import fetch_latest
-    from process import process_frames
+    from process import compose_all_frames, extract_all_weather
 
     fetched = fetch_latest(dirs, count=fetch_count)
-    processed = process_frames(dirs)
-    loop_path = assemble_gif(dirs)
-    archived = archive_daily(dirs)
-    return fetched, processed, loop_path, archived
+    extracted = extract_all_weather(dirs)
+    composed = compose_all_frames(dirs)
+    gifs = assemble_all_gifs(dirs)
+    archived = archive_all_daily(dirs)
+    return fetched, extracted, composed, gifs, archived
 
 
 def _latest_grib(dirs):
@@ -40,10 +54,18 @@ def main(argv=None):
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("-d", "--data-dir", default=".")
+    parser.add_argument(
+        "-z", "--zoom",
+        default="all",
+        help=(
+            f"Zoom level(s): comma-separated or 'all'. "
+            f"Available: {', '.join(ZOOM_LEVELS)}"
+        ),
+    )
 
     sub = parser.add_subparsers(dest="command")
 
-    p_run = sub.add_parser("run", help="One-shot cycle: fetch, process, assemble")
+    p_run = sub.add_parser("run", help="One-shot cycle: fetch, process, compose, assemble")
     p_run.add_argument(
         "--count",
         type=int,
@@ -80,16 +102,23 @@ def main(argv=None):
         format="%(asctime)s %(levelname)-5s %(message)s",
         datefmt="%H:%M:%S",
     )
-    dirs = make_dirs(args.data_dir)
+
+    try:
+        zoom_levels = _parse_zooms(args.zoom)
+    except ValueError as exc:
+        logging.error(str(exc))
+        return 1
+
+    dirs = make_dirs(args.data_dir, zoom_levels=zoom_levels)
 
     try:
         if command == "generate-basemap":
-            from basemap import generate_basemap, generate_skeleton
+            from basemap import generate_all_basemaps
 
-            basemap_path = generate_basemap(dirs)
-            skeleton_path = generate_skeleton(dirs)
-            print(f"Basemap: {basemap_path}")
-            print(f"Skeleton: {skeleton_path}")
+            results = generate_all_basemaps(dirs)
+            for zoom_name, basemap_path, skeleton_path in results:
+                print(f"[{zoom_name}] Basemap: {basemap_path}")
+                print(f"[{zoom_name}] Skeleton: {skeleton_path}")
             return 0
 
         if command == "fetch":
@@ -116,36 +145,40 @@ def main(argv=None):
             if grib_path is None or not grib_path.exists():
                 raise FileNotFoundError("No grib file available for test-projwin")
 
-            out_path = render_weather_overlay(grib_path, dirs)
-            print(f"Weather overlay: {out_path}")
+            for zoom_name in zoom_levels:
+                out_path = render_weather_overlay(grib_path, dirs, zoom_name)
+                print(f"[{zoom_name}] Weather overlay: {out_path}")
             return 0
 
         if command == "daemon":
             _require_bins("aws", "gdal_translate", "gdaldem", "magick")
             interval = max(10, args.interval)
             while True:
-                fetched, processed, loop_path, archived = _run_cycle(
+                fetched, extracted, composed, gifs, archived = _run_cycle(
                     dirs, fetch_count=run_count
                 )
                 logging.info(
-                    "cycle complete: fetched=%d processed=%d archived=%d loop=%s",
+                    "cycle: fetched=%d extracted=%d composed=%d gifs=%d archived=%d",
                     len(fetched),
-                    len(processed),
+                    len(extracted),
+                    len(composed),
+                    len(gifs),
                     len(archived),
-                    loop_path.name if loop_path else "none",
                 )
                 time.sleep(interval)
 
         # default: run
         _require_bins("aws", "gdal_translate", "gdaldem", "magick")
-        fetched, processed, loop_path, archived = _run_cycle(
+        fetched, extracted, composed, gifs, archived = _run_cycle(
             dirs, fetch_count=run_count
         )
         print(f"Fetched: {len(fetched)}")
-        print(f"Processed: {len(processed)}")
-        print(f"Archived days: {len(archived)}")
-        if loop_path:
-            print(f"Output: {loop_path}")
+        print(f"Weather extracted: {len(extracted)}")
+        print(f"Frames composed: {len(composed)}")
+        print(f"GIFs assembled: {len(gifs)}")
+        print(f"Days archived: {len(archived)}")
+        for zoom_name, gif_path in gifs:
+            print(f"[{zoom_name}] {gif_path}")
         return 0
     except KeyboardInterrupt:
         logging.info("Interrupted")
