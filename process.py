@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from config import CLR_FILE, MRMS_NODATA, ZOOM_LEVELS, bbox_to_360
+from config import CLR_FILE, MRMS_NODATA, ZOOM_LEVELS
 from fetch import frame_name
 from util import atomic_write
 
@@ -63,16 +63,16 @@ def _resolve_clr_path():
     raise FileNotFoundError(f"Color relief file not found: {CLR_FILE}")
 
 
-def _crop_grib(grib_path, out_tif, bbox_360):
-    """Crop MRMS grib in native 0-360 lon space and set nodata."""
+def _crop_grib(grib_path, out_tif, bbox):
+    """Crop MRMS grib to bbox and set nodata."""
     cmd = [
         "gdal_translate",
         "-q",
         "-projwin",
-        str(bbox_360["west"]),
-        str(bbox_360["north"]),
-        str(bbox_360["east"]),
-        str(bbox_360["south"]),
+        str(bbox["west"]),
+        str(bbox["north"]),
+        str(bbox["east"]),
+        str(bbox["south"]),
         "-a_nodata",
         str(MRMS_NODATA),
         str(grib_path),
@@ -116,12 +116,12 @@ def extract_weather(grib_path, dt, dirs, zoom_name):
         return None
 
     clr_file = _resolve_clr_path()
-    b360 = bbox_to_360(zoom_cfg["bbox"])
+    bbox = zoom_cfg["bbox"]
     tif_path = dirs["tmp"] / f"{grib_path.stem}.{zoom_name}.crop.tif"
     png_path = dirs["tmp"] / f"{grib_path.stem}.{zoom_name}.weather.png"
 
     try:
-        _crop_grib(grib_path, tif_path, b360)
+        _crop_grib(grib_path, tif_path, bbox)
         _colorize(tif_path, png_path, clr_file)
         weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
 
@@ -226,13 +226,13 @@ def render_weather_overlay(grib_path, dirs, zoom_name=None):
     grib_path = Path(grib_path)
     zoom_cfg = ZOOM_LEVELS[zoom_name]
     clr_file = _resolve_clr_path()
-    b360 = bbox_to_360(zoom_cfg["bbox"])
+    bbox = zoom_cfg["bbox"]
     tif_path = dirs["tmp"] / "projwin_test.tif"
     png_path = dirs["tmp"] / "projwin_test.png"
     out_path = dirs["work"] / f"projwin_test_{zoom_name}.png"
 
     try:
-        _crop_grib(grib_path, tif_path, b360)
+        _crop_grib(grib_path, tif_path, bbox)
         _colorize(tif_path, png_path, clr_file)
         weather = _resize_weather(png_path, zoom_cfg["width"], zoom_cfg["height"])
         buf = io.BytesIO()

@@ -117,7 +117,7 @@ Edit `config.py`:
 ## Development Notes
 
 - Keep frame naming stable: `MRMS_YYYY-MM-DD-HHMMSS.png` (UTC).
-- MRMS cropping uses 0-360 longitude space (`bbox_to_360()`), not -180 to 180.
+- MRMS GRIB data uses standard -180..180 longitude (not 0-360).
 - Use atomic writes (`util.atomic_write`) for generated artifacts.
 - `fetch_latest()` is idempotent: existing GRIB files are reused.
 - Weather-only PNGs are the archival backbone; composed frames are ephemeral.

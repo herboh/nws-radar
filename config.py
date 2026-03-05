@@ -47,15 +47,6 @@ GRUVBOX = {
 }
 
 
-def bbox_to_360(bbox):
-    """Convert a -180..180 bbox to 0..360 longitude space."""
-    return {
-        "west": bbox["west"] + 360,
-        "east": bbox["east"] + 360,
-        "north": bbox["north"],
-        "south": bbox["south"],
-    }
-
 
 def make_dirs(data_dir, zoom_levels=None):
     """Return dict of paths and ensure they exist."""

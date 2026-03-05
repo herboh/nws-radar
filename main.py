@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from config import DEFAULT_ZOOM, POLL_INTERVAL, WINDOW_SIZE, ZOOM_LEVELS, make_dirs
+from config import POLL_INTERVAL, WINDOW_SIZE, ZOOM_LEVELS, make_dirs
 
 
 def _require_bins(*names):
@@ -47,6 +47,43 @@ def _latest_grib(dirs):
     return gribs[-1] if gribs else None
 
 
+def _clear_dir_contents(path):
+    """Remove all files/subdirs directly under path; keep path itself."""
+    removed = 0
+    if not path.exists():
+        return removed
+
+    for child in path.iterdir():
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink(missing_ok=True)
+        removed += 1
+    return removed
+
+
+def _clear_runtime_data(dirs, clear_basemap=False):
+    """Clear transient pipeline data while preserving archive outputs."""
+    removed = {
+        "output": _clear_dir_contents(dirs["output"]),
+        "grib": _clear_dir_contents(dirs["grib"]),
+        "tmp": _clear_dir_contents(dirs["tmp"]),
+        "frames": 0,
+        "basemap": 0,
+    }
+
+    for zoom_name in dirs["zoom_levels"]:
+        removed["frames"] += _clear_dir_contents(dirs[f"frames_{zoom_name}"])
+        if clear_basemap:
+            basemap_dir = dirs[f"basemap_{zoom_name}"]
+            for name in ("dark_basemap.png", "skeleton.png"):
+                path = basemap_dir / name
+                if path.exists():
+                    path.unlink()
+                    removed["basemap"] += 1
+    return removed
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="nws-radar",
@@ -54,6 +91,22 @@ def main(argv=None):
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("-d", "--data-dir", default=".")
+    parser.add_argument(
+        "--clear",
+        action="store_true",
+        help=(
+            "Clear transient data under output/ and work/ (grib/tmp/frames) "
+            "before running; archive/ is preserved."
+        ),
+    )
+    parser.add_argument(
+        "--clear-basemap",
+        action="store_true",
+        help=(
+            "Used with --clear: also remove work/{zoom}/dark_basemap.png and "
+            "work/{zoom}/skeleton.png."
+        ),
+    )
     parser.add_argument(
         "-z", "--zoom",
         default="all",
@@ -108,8 +161,21 @@ def main(argv=None):
     except ValueError as exc:
         logging.error(str(exc))
         return 1
+    if args.clear_basemap and not args.clear:
+        logging.error("--clear-basemap requires --clear")
+        return 1
 
     dirs = make_dirs(args.data_dir, zoom_levels=zoom_levels)
+    if args.clear:
+        removed = _clear_runtime_data(dirs, clear_basemap=args.clear_basemap)
+        logging.info(
+            "cleared data: output=%d grib=%d tmp=%d frames=%d basemap=%d (archive kept)",
+            removed["output"],
+            removed["grib"],
+            removed["tmp"],
+            removed["frames"],
+            removed["basemap"],
+        )
 
     try:
         if command == "generate-basemap":
