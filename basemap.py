@@ -23,14 +23,106 @@ _MAJOR_ROAD_TYPES = {
     "Expressway",
     "Major Road",
 }
-_ROAD_MAX_SCALERANK = 4
+_ROAD_STYLE_BY_ZOOM = {
+    "eastern_us": {
+        "types": _MAJOR_ROAD_TYPES,
+        "max_scalerank": 3,
+        "allow_scalerank_only": False,
+        "linewidth": 0.4,
+    },
+    "southeast": {
+        "types": _MAJOR_ROAD_TYPES,
+        "max_scalerank": 4,
+        "allow_scalerank_only": False,
+        "linewidth": 0.42,
+    },
+    "central_nc": {
+        "types": _MAJOR_ROAD_TYPES | {"Road", "Minor Road"},
+        "max_scalerank": 5,
+        "allow_scalerank_only": True,
+        "linewidth": 0.4,
+    },
+    "triangle": {
+        "types": _MAJOR_ROAD_TYPES | {"Road", "Minor Road"},
+        "max_scalerank": 6,
+        "allow_scalerank_only": True,
+        "linewidth": 0.38,
+    },
+}
+_CITY_STYLE_BY_ZOOM = {
+    "eastern_us": {
+        "max_labels": 18,
+        "min_sep_deg": 1.05,
+        "fontsize": 7,
+        "marker_size": 2.0,
+        "dx": 0.08,
+        "dy": 0.04,
+    },
+    "southeast": {
+        "max_labels": 15,
+        "min_sep_deg": 0.55,
+        "fontsize": 7,
+        "marker_size": 2.0,
+        "dx": 0.06,
+        "dy": 0.03,
+    },
+    "central_nc": {
+        "max_labels": 12,
+        "min_sep_deg": 0.28,
+        "fontsize": 7,
+        "marker_size": 2.1,
+        "dx": 0.04,
+        "dy": 0.02,
+    },
+    "triangle": {
+        "max_labels": 8,
+        "min_sep_deg": 0.13,
+        "fontsize": 6,
+        "marker_size": 2.1,
+        "dx": 0.02,
+        "dy": 0.01,
+    },
+}
 _CITY_LABELS = [
-    ("Washington", -77.0369, 38.9072),
-    ("Charlotte", -80.8431, 35.2271),
-    ("Raleigh", -78.6382, 35.7796),
-    ("Richmond", -77.4360, 37.5407),
-    ("Norfolk", -76.2859, 36.8508),
-    ("Atlanta", -84.3880, 33.7490),
+    ("New York", -74.0060, 40.7128, 100),
+    ("Philadelphia", -75.1652, 39.9526, 96),
+    ("Washington", -77.0369, 38.9072, 94),
+    ("Baltimore", -76.6122, 39.2904, 92),
+    ("Boston", -71.0589, 42.3601, 90),
+    ("Detroit", -83.0458, 42.3314, 89),
+    ("Atlanta", -84.3880, 33.7490, 88),
+    ("Miami", -80.1918, 25.7617, 88),
+    ("Orlando", -81.3792, 28.5383, 86),
+    ("Tampa", -82.4572, 27.9506, 86),
+    ("Jacksonville", -81.6557, 30.3322, 85),
+    ("Pittsburgh", -79.9959, 40.4406, 84),
+    ("Cleveland", -81.6944, 41.4993, 83),
+    ("Columbus", -82.9988, 39.9612, 82),
+    ("Cincinnati", -84.5120, 39.1031, 81),
+    ("Indianapolis", -86.1581, 39.7684, 81),
+    ("Louisville", -85.7585, 38.2527, 80),
+    ("Nashville", -86.7816, 36.1627, 80),
+    ("Memphis", -90.0490, 35.1495, 79),
+    ("New Orleans", -90.0715, 29.9511, 79),
+    ("Richmond", -77.4360, 37.5407, 78),
+    ("Norfolk", -76.2859, 36.8508, 77),
+    ("Buffalo", -78.8784, 42.8864, 76),
+    ("Knoxville", -83.9207, 35.9606, 75),
+    ("Charleston", -79.9311, 32.7765, 74),
+    ("Savannah", -81.0998, 32.0809, 73),
+    ("Birmingham", -86.8104, 33.5186, 72),
+    ("Montgomery", -86.3000, 32.3668, 71),
+    ("Mobile", -88.0399, 30.6954, 70),
+    ("Tallahassee", -84.2807, 30.4383, 70),
+    ("Charlotte", -80.8431, 35.2271, 69),
+    ("Raleigh", -78.6382, 35.7796, 69),
+    ("Durham", -78.8986, 35.9940, 68),
+    ("Greensboro", -79.7910, 36.0726, 68),
+    ("Wilmington", -77.9447, 34.2257, 67),
+    ("Asheville", -82.5515, 35.5951, 66),
+    ("High Point", -79.9959, 35.9557, 65),
+    ("Dunn", -78.6089, 35.3063, 64),
+    ("Chapel Hill", -79.0558, 35.9132, 63),
 ]
 
 
@@ -83,29 +175,45 @@ def _load_geometries(path, clip_geom, attr_filter=None):
     return geometries
 
 
-def _road_filter(attrs):
-    road_type = attrs.get("type") or attrs.get("fclass")
-    if road_type not in _MAJOR_ROAD_TYPES:
-        return False
-
-    scalerank = attrs.get("scalerank")
-    if scalerank is None:
-        return True
+def _to_int(value):
+    if value is None:
+        return None
     try:
-        return int(scalerank) <= _ROAD_MAX_SCALERANK
+        return int(float(value))
     except (TypeError, ValueError):
-        return True
+        return None
 
 
-def _cities_for_bbox(bbox, limit=3):
+def _road_filter(attrs, zoom_name):
+    style = _ROAD_STYLE_BY_ZOOM.get(zoom_name, _ROAD_STYLE_BY_ZOOM["southeast"])
+    road_type = attrs.get("type") or attrs.get("fclass")
+    scalerank = _to_int(attrs.get("scalerank"))
+
+    if road_type in style["types"]:
+        if scalerank is None:
+            return True
+        return scalerank <= style["max_scalerank"]
+    if style["allow_scalerank_only"] and scalerank is not None:
+        return scalerank <= style["max_scalerank"]
+    return False
+
+
+def _cities_for_bbox(bbox, zoom_name):
+    style = _CITY_STYLE_BY_ZOOM.get(zoom_name, _CITY_STYLE_BY_ZOOM["southeast"])
+    min_sep = style["min_sep_deg"]
+
     cities = []
-    for name, lon, lat in _CITY_LABELS:
+    for name, lon, lat, priority in sorted(
+        _CITY_LABELS, key=lambda c: c[3], reverse=True
+    ):
         if (
             bbox["west"] <= lon <= bbox["east"]
             and bbox["south"] <= lat <= bbox["north"]
         ):
+            if any((lon - x) ** 2 + (lat - y) ** 2 < min_sep**2 for _, x, y in cities):
+                continue
             cities.append((name, lon, lat))
-        if len(cities) == limit:
+        if len(cities) == style["max_labels"]:
             break
     return cities
 
@@ -158,9 +266,11 @@ def generate_basemap(dirs, zoom_name):
     roads = _load_geometries(
         _resolve_shapefile(_ROADS_SHP, "cultural", "roads"),
         clip_geom,
-        attr_filter=_road_filter,
+        attr_filter=lambda attrs: _road_filter(attrs, zoom_name),
     )
-    cities = _cities_for_bbox(bbox)
+    road_style = _ROAD_STYLE_BY_ZOOM.get(zoom_name, _ROAD_STYLE_BY_ZOOM["southeast"])
+    city_style = _CITY_STYLE_BY_ZOOM.get(zoom_name, _CITY_STYLE_BY_ZOOM["southeast"])
+    cities = _cities_for_bbox(bbox, zoom_name)
 
     if lakes:
         ax.add_geometries(
@@ -195,7 +305,7 @@ def generate_basemap(dirs, zoom_name):
             projection,
             facecolor="none",
             edgecolor=_rgb01(GRUVBOX["red"]),
-            linewidth=0.45,
+            linewidth=road_style["linewidth"],
             zorder=4,
         )
     for name, lon, lat in cities:
@@ -203,18 +313,18 @@ def generate_basemap(dirs, zoom_name):
             lon,
             lat,
             marker="o",
-            markersize=2.2,
+            markersize=city_style["marker_size"],
             markeredgewidth=0,
             color=_rgb01(GRUVBOX["light2"]),
             transform=projection,
             zorder=5,
         )
         ax.text(
-            lon + 0.06,
-            lat + 0.03,
+            lon + city_style["dx"],
+            lat + city_style["dy"],
             name,
             color=_rgb01(GRUVBOX["light2"]),
-            fontsize=7,
+            fontsize=city_style["fontsize"],
             transform=projection,
             zorder=6,
         )
