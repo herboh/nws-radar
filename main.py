@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from config import POLL_INTERVAL, WINDOW_SIZE, ZOOM_LEVELS, make_dirs
+from config import DEFAULT_ZOOM, POLL_INTERVAL, WINDOW_SIZE, ZOOM_LEVELS, make_dirs
 
 
 def _require_bins(*names):
@@ -118,7 +118,8 @@ def main(argv=None):
         ),
     )
     parser.add_argument(
-        "-z", "--zoom",
+        "-z",
+        "--zoom",
         default="all",
         help=(
             f"Zoom level(s): comma-separated or 'all'. "
@@ -128,7 +129,9 @@ def main(argv=None):
 
     sub = parser.add_subparsers(dest="command")
 
-    p_run = sub.add_parser("run", help="One-shot cycle: fetch, process, compose, assemble")
+    p_run = sub.add_parser(
+        "run", help="One-shot cycle: fetch, process, compose, assemble"
+    )
     p_run.add_argument(
         "--count",
         type=int,
@@ -145,7 +148,9 @@ def main(argv=None):
     p_proj.add_argument("--grib", help="Optional local .grib2 path to render")
 
     p_fetch = sub.add_parser("fetch", help="Download latest GRIB files only")
-    p_fetch.add_argument("--count", type=int, default=1, help="Number of files to fetch")
+    p_fetch.add_argument(
+        "--count", type=int, default=1, help="Number of files to fetch"
+    )
 
     p_daemon = sub.add_parser("daemon", help="Run continuous ingest loop")
     p_daemon.add_argument(
@@ -154,7 +159,35 @@ def main(argv=None):
         default=POLL_INTERVAL,
         help=f"Polling interval seconds (default: {POLL_INTERVAL})",
     )
-    p_daemon.add_argument("--count", type=int, default=1, help="Files to fetch per cycle")
+    p_daemon.add_argument(
+        "--count", type=int, default=1, help="Files to fetch per cycle"
+    )
+
+    p_preview = sub.add_parser(
+        "preview-loop",
+        help="Play a self-updating loop in mpv",
+    )
+    p_preview.add_argument(
+        "--format",
+        choices=["gif", "mp4"],
+        default="gif",
+        help="Loop format under output/{zoom}/MRMS_loop.<format> (default: gif)",
+    )
+    p_preview.add_argument(
+        "--file",
+        help="Optional explicit media path to watch instead of output/{zoom}/MRMS_loop.<format>",
+    )
+    p_preview.add_argument(
+        "--check-interval",
+        type=float,
+        default=1.0,
+        help="File change polling interval in seconds (default: 1.0)",
+    )
+    p_preview.add_argument(
+        "--player",
+        default="mpv",
+        help="Media player executable with mpv JSON IPC support (default: mpv)",
+    )
 
     args = parser.parse_args(argv)
     command = args.command or "run"
@@ -242,6 +275,28 @@ def main(argv=None):
                     len(archived),
                 )
                 time.sleep(interval)
+
+        if command == "preview-loop":
+            _require_bins(args.player)
+            from preview import run_live_loop
+
+            if args.file:
+                media_path = Path(args.file)
+            else:
+                if len(zoom_levels) != 1:
+                    logging.error(
+                        "preview-loop requires exactly one zoom via -z unless --file is used"
+                    )
+                    return 1
+                zoom_name = zoom_levels[0] if zoom_levels else DEFAULT_ZOOM
+                media_path = dirs[f"gif_{zoom_name}"] / f"MRMS_loop.{args.format}"
+
+            run_live_loop(
+                media_path=media_path,
+                player=args.player,
+                check_interval=max(0.2, args.check_interval),
+            )
+            return 0
 
         # default: run
         _require_bins("aws", "gdal_translate", "gdaldem", "magick")
