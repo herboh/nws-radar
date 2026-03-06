@@ -43,15 +43,15 @@ _ROAD_STYLE_BY_ZOOM = {
         "linewidth": 0.4,
     },
     "triangle": {
-        "types": _MAJOR_ROAD_TYPES | {"Road", "Minor Road"},
-        "max_scalerank": 6,
+        "types": _MAJOR_ROAD_TYPES | {"Road", "Minor Road", "Secondary Road"},
+        "max_scalerank": 7,
         "allow_scalerank_only": True,
-        "linewidth": 0.38,
+        "linewidth": 0.36,
     },
 }
 _CITY_STYLE_BY_ZOOM = {
     "eastern_us": {
-        "max_labels": 18,
+        "max_labels": 24,
         "min_sep_deg": 1.05,
         "fontsize": 7,
         "marker_size": 2.0,
@@ -75,8 +75,8 @@ _CITY_STYLE_BY_ZOOM = {
         "dy": 0.02,
     },
     "triangle": {
-        "max_labels": 8,
-        "min_sep_deg": 0.13,
+        "max_labels": 14,
+        "min_sep_deg": 0.09,
         "fontsize": 6,
         "marker_size": 2.1,
         "dx": 0.02,
@@ -110,7 +110,9 @@ _CITY_LABELS = [
     ("Knoxville", -83.9207, 35.9606, 75),
     ("Charleston", -79.9311, 32.7765, 74),
     ("Savannah", -81.0998, 32.0809, 73),
+    ("Columbia", -81.0348, 34.0007, 73),
     ("Birmingham", -86.8104, 33.5186, 72),
+    ("Huntsville", -86.5861, 34.7304, 72),
     ("Montgomery", -86.3000, 32.3668, 71),
     ("Mobile", -88.0399, 30.6954, 70),
     ("Tallahassee", -84.2807, 30.4383, 70),
@@ -123,7 +125,29 @@ _CITY_LABELS = [
     ("High Point", -79.9959, 35.9557, 65),
     ("Dunn", -78.6089, 35.3063, 64),
     ("Chapel Hill", -79.0558, 35.9132, 63),
+    ("Cary", -78.7811, 35.7915, 67),
+    ("Apex", -78.8503, 35.7327, 66),
+    ("Mebane", -79.2672, 36.0957, 62),
+    ("Wake Forest", -78.5097, 35.9799, 64),
+    ("Clayton", -78.4564, 35.6507, 63),
+    ("Fuquay-Varina", -78.8000, 35.5843, 63),
+    ("Holly Springs", -78.8336, 35.6513, 62),
+    ("Garner", -78.6142, 35.7113, 62),
+    ("Burlington", -79.4378, 36.0957, 61),
+    ("Sanford", -79.1803, 35.4799, 61),
 ]
+_REQUIRED_CITY_NAMES_BY_ZOOM = {
+    "eastern_us": {
+        "Asheville",
+        "Charlotte",
+        "Raleigh",
+        "Durham",
+        "Wilmington",
+        "Columbia",
+        "Birmingham",
+        "Huntsville",
+    }
+}
 
 
 def _rgb01(rgb):
@@ -201,11 +225,25 @@ def _road_filter(attrs, zoom_name):
 def _cities_for_bbox(bbox, zoom_name):
     style = _CITY_STYLE_BY_ZOOM.get(zoom_name, _CITY_STYLE_BY_ZOOM["southeast"])
     min_sep = style["min_sep_deg"]
+    required_names = _REQUIRED_CITY_NAMES_BY_ZOOM.get(zoom_name, set())
 
     cities = []
+    for name, lon, lat, _priority in _CITY_LABELS:
+        if name not in required_names:
+            continue
+        if (
+            bbox["west"] <= lon <= bbox["east"]
+            and bbox["south"] <= lat <= bbox["north"]
+        ):
+            cities.append((name, lon, lat))
+        if len(cities) == style["max_labels"]:
+            return cities
+
     for name, lon, lat, priority in sorted(
         _CITY_LABELS, key=lambda c: c[3], reverse=True
     ):
+        if name in required_names:
+            continue
         if (
             bbox["west"] <= lon <= bbox["east"]
             and bbox["south"] <= lat <= bbox["north"]
@@ -380,7 +418,7 @@ def generate_city_overlay(dirs, zoom_name):
             [
                 patheffects.Stroke(
                     linewidth=1.25,
-                    foreground=_rgb01(GRUVBOX["dark0_hard"]),
+                    foreground=_rgb01(GRUVBOX.get("dark0_hard", GRUVBOX["dark0"])),
                 ),
                 patheffects.Normal(),
             ]
