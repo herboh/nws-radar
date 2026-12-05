@@ -1,5 +1,5 @@
 [Unit]
-Description=Check NOAA for new KRAX radar scans every two minutes
+Description=Check NOAA for new regional radar observations every two minutes
 
 [Timer]
 OnCalendar=*-*-* *:0/2:00

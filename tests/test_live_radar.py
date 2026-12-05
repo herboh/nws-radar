@@ -11,9 +11,9 @@ from PIL import Image
 import live_radar as radar
 
 
-def listing(times):
+def listing(times, product=radar.MOSAIC):
     instants = ",".join(t.isoformat() for t in times)
-    return (f'<WMS xmlns="urn:test"><Layer><Name>{radar.LAYER}</Name>'
+    return (f'<WMS xmlns="urn:test"><Layer><Name>{product.layer}</Name>'
             f'<Dimension name="time">{instants}</Dimension></Layer></WMS>').encode()
 
 
@@ -21,11 +21,11 @@ class LoopTests(unittest.TestCase):
     def test_midnight_and_shuffled_duplicates(self):
         a = datetime(2026, 12, 31, 23, 58, tzinfo=timezone.utc)
         b = a + timedelta(minutes=5)
-        self.assertEqual(radar.observations(listing([b, a, b])), [a, b])
+        self.assertEqual(radar.observations(listing([b, a, b]), radar.MOSAIC), [a, b])
 
     def test_rolling_publication(self):
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        times = [now - timedelta(minutes=5*i) for i in reversed(range(11))]
+        times = [now - timedelta(minutes=6*i) for i in reversed(range(11))]
         # Identical clear-sky observations still have distinct visible times.
         data = io.BytesIO()
         Image.new("RGBA", radar.SIZE).save(data, format="PNG")
@@ -53,7 +53,7 @@ class LoopTests(unittest.TestCase):
                                  [t.isoformat() for t in times[1:]])
                 result.seek(9)
                 self.assertEqual(result.info["duration"], 1400)
-            self.assertEqual(len(list((dest/"scans").glob("*.png"))), 10)
+            self.assertEqual(len(list((dest/"scans").rglob("*.png"))), 10)
             self.assertEqual(len(list((dest/"archive").rglob("*.png"))), 11)
             final = gif.read_bytes()
             catalog.return_value = listing(times[:-1])
@@ -63,3 +63,37 @@ class LoopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "freshness"):
                 radar.refresh(dest, theme)
             self.assertEqual(gif.read_bytes(), final)
+
+    def test_views_share_discovery_and_isolate_frames(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        available = [now - timedelta(minutes=2*i) for i in reversed(range(35))]
+        buf = io.BytesIO()
+        Image.new("RGBA", radar.SIZE).save(buf, format="PNG")
+        listings = {}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(radar, "request", return_value=listing(available)) as catalog, \
+                patch.object(radar, "fetch_scan", return_value=buf.getvalue()) as fetch:
+            for name, view in radar.VIEWS.items():
+                dest = Path(tmp) / name
+                radar.refresh(dest, radar.ASSETS / "theme.json", view=view, listings=listings)
+                with Image.open(dest / "radar.gif") as gif:
+                    meta = json.loads(gif.info["comment"])
+                    self.assertEqual(meta["layer"], radar.MOSAIC.layer)
+                    times = [datetime.fromisoformat(t) for t in meta["times"]]
+                    self.assertEqual(times[-1], available[-1])
+                    self.assertEqual(len({int(t.timestamp()) // 360 for t in times}), 10)
+                self.assertIn(view.title, (dest / "index.html").read_text())
+                self.assertEqual(fetch.call_args.args[1], view)
+            catalog.assert_called_once()
+            self.assertEqual(fetch.call_count, 30)
+
+    def test_legacy_station_archive_replay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            day = datetime(2026, 12, 4).date()
+            folder = dest / "archive" / "20261204"
+            folder.mkdir(parents=True)
+            Image.new("RGBA", radar.SIZE).save(folder / "20261204T230000Z.png")
+            radar.replay(dest, radar.ASSETS / "theme.json", day)
+            with Image.open(folder.with_suffix(".gif")) as gif:
+                self.assertEqual(json.loads(gif.info["comment"])["layer"], radar.KRAX.layer)

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-The deployed KRAX widget uses `live_radar.py`. See [README.md](README.md) for its usage and verification. The notes below cover the multi-zoom MRMS pipeline.
+The deployed NOAA radar widgets use `live_radar.py`. See [README.md](README.md) for usage and verification. The notes below cover the multi-zoom MRMS pipeline.
 
 ## MRMS project summary
 
