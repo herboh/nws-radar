@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFont
 
 from radar_views import CENTRAL, KRAX, MOSAIC, STATION, VIEWS
 from util import atomic_write
@@ -89,7 +89,24 @@ def echo_style(image, colors):
     return image if saturation == 1 else ImageEnhance.Color(image).enhance(saturation)
 
 
-def frame(base, rain, t, index, count, colors, view):
+def gif_palette(legend, colors):
+    """Reserve colors for the complete echo scale, even on a clear day."""
+    ramp = legend.convert("RGB").quantize(colors=192).getpalette()[:192 * 3]
+    ui = [ImageColor.getrgb(colors[key]) for key in (
+        "land", "roads", "states", "shore", "lakes", "panel", "text", "secondary", "accent"
+    )]
+    panel = ImageColor.getrgb(colors["panel"])
+    # Antialiased glyphs need intermediate shades between the panel and the ink.
+    for key in ("text", "secondary", "accent"):
+        ink = ImageColor.getrgb(colors[key])
+        for step in range(1, 16):
+            ui.append(tuple(round(a + (b - a) * step / 16) for a, b in zip(panel, ink)))
+    palette = Image.new("P", (1, 1))
+    palette.putpalette(ramp + [channel for rgb in ui for channel in rgb])
+    return palette
+
+
+def frame(base, rain, t, index, count, colors, view, legend):
     width, height = SIZE
     map_image = base.copy()
     map_image.paste(echo_style(rain, colors), mask=rain.getchannel("A"))
@@ -113,12 +130,11 @@ def frame(base, rain, t, index, count, colors, view):
               anchor="rt", fill=colors["secondary"])
     draw.text((width - 16, 32), local.strftime("%H:%M:%S %Z"), font=font(16, True),
               anchor="rt", fill=colors["text"])
-    with Image.open(ASSETS / "noaa-legend.png") as legend:
-        canvas.paste(echo_style(legend, colors), (16, height + 72), legend)
+    canvas.paste(legend, (16, height + 72), legend)
     draw.text((527, height + 76), "dBZ", font=font(13), fill=colors["secondary"])
     draw.text((width - 16, height + 76), f"{index + 1} / {count}", anchor="ra", font=font(13),
               fill=colors["text"])
-    return canvas.quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+    return canvas
 
 
 def refresh(dest, theme, archive=False, view=CENTRAL, listings=None):
@@ -202,8 +218,13 @@ def update(dest, theme, archive, view, listings):
 def write_loop(path, theme, times, layers, metadata, view):
     colors = json.loads(theme.read_bytes())
     base = basemap(colors, view)
-    frames = [frame(base, image, t, i, len(times), colors, view)
-              for i, (image, t) in enumerate(zip(layers, times))]
+    with Image.open(ASSETS / "noaa-legend.png") as source:
+        legend = echo_style(source.convert("RGBA"), colors)
+    palette = gif_palette(legend, colors)
+    frames = []
+    for i, (image, t) in enumerate(zip(layers, times)):
+        rgb = frame(base, image, t, i, len(times), colors, view, legend)
+        frames.append(rgb.quantize(palette=palette, dither=Image.Dither.NONE))
     buf = io.BytesIO()
     frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:],
                    duration=[420] * (len(times) - 1) + [1400], loop=0, optimize=False,

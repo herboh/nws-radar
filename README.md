@@ -39,7 +39,7 @@ For Quickshell, [Radar.qml](examples/Radar.qml) is a Qt Quick AnimatedImage with
 
 ## Theme and geography
 
-Edit [theme.json](radar_assets/theme.json) and run a refresh. The map, boundaries, roads, type and panel have separate color tokens. NOAA’s echo colors are the default. Set `echo_saturation` between 0 (exclusive) and 1 to mute both echoes and the legend together. For a personal theme, copy the JSON elsewhere and pass `--theme /path/to/theme.json`. Use a systemd service override for persistent CLI options.
+Edit [theme.json](radar_assets/theme.json) and run a refresh. The map, boundaries, roads, type and panel have separate color tokens. NOAA’s echo colors are the default. The GIF encoder derives a fixed color table from the full legend and UI theme. Every frame uses the same table, so changes in storm coverage cannot shift the key. Set `echo_saturation` between 0 (exclusive) and 1 to mute both echoes and the legend together. For a personal theme, copy the JSON elsewhere and pass `--theme /path/to/theme.json`. Use a systemd service override for persistent CLI options.
 
 Each view has its own bounds and labels in [radar_views.py](radar_views.py). All three draw a 640 × 564 north-up map with approximately equal ground scales at the center. The same bounds and pixel dimensions drive the NOAA request and local map projection. Static linework is clipped from public-domain Natural Earth 1:10m coastlines, lakes, states and roads. To regenerate it with GDAL and Cartopy's Natural Earth downloads, run `python scripts/prepare-map.py ~/.local/share/cartopy/shapefiles/natural_earth`.
 

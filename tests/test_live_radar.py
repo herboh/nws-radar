@@ -87,6 +87,20 @@ class LoopTests(unittest.TestCase):
             catalog.assert_called_once()
             self.assertEqual(fetch.call_count, 30)
 
+    def test_encoded_legend_is_stable_with_changing_echoes(self):
+        times = [datetime(2026, 12, 4, 12, m, tzinfo=timezone.utc) for m in (0, 6)]
+        # A broad gradient changes the competing colors available to a per-frame encoder.
+        storm = Image.linear_gradient("L").resize(radar.SIZE)
+        layers = [Image.new("RGBA", radar.SIZE), Image.merge("RGB", (storm, storm, storm)).convert("RGBA")]
+        with tempfile.TemporaryDirectory() as tmp:
+            gif = Path(tmp) / "radar.gif"
+            radar.write_loop(gif, radar.ASSETS / "theme.json", times, layers, {}, radar.CENTRAL)
+            with Image.open(gif) as result:
+                box = (16, 636, 516, 666)
+                legend = result.convert("RGB").crop(box).tobytes()
+                result.seek(1)
+                self.assertEqual(result.convert("RGB").crop(box).tobytes(), legend)
+
     def test_legacy_station_archive_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp)
