@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="120">
+<title>KRAX · Central North Carolina radar</title>
+<style>
+  :root { color-scheme: dark; font: 14px system-ui,sans-serif }
+  body { margin:0; background:transparent }
+  figure { position:relative; margin:0; max-width:640px }
+  img { display:block; width:100%; height:auto; border-radius:12px }
+  output { position:absolute; top:11%; left:2.5%; background:#33291e; color:#ffdc9d;
+           padding:.35em .65em; border-radius:.35em; font-weight:600 }
+</style>
+<figure>
+  <img src="radar.gif?v=__OBSERVED__" width="640" height="672"
+       alt="Animated KRAX base reflectivity radar over central North Carolina, oldest scan first">
+  <output hidden></output>
+</figure>
+<script>
+  const observed = Date.parse("__OBSERVED__");
+  function freshness() {
+    const minutes = Math.floor((Date.now() - observed) / 60000);
+    const badge = document.querySelector("output");
+    badge.hidden = minutes < 30;
+    badge.textContent = "Last scan " + minutes + " min ago";
+  }
+  freshness();
+  setInterval(freshness, 30000);
+</script>
+</html>

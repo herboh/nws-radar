@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-## Project Summary
+The deployed KRAX widget uses `live_radar.py`. See [README.md](README.md) for its usage and verification. The notes below cover the multi-zoom MRMS pipeline.
+
+## MRMS project summary
 
 `nws-radar` ingests MRMS radar data from public AWS S3 (`noaa-mrms-pds`) and renders Gruvbox-themed radar composites at multiple zoom levels.
 

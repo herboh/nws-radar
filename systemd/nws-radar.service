@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the local central North Carolina radar loop
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python %h/code/nws-radar/live_radar.py
+Nice=10
+NoNewPrivileges=true
+TimeoutStartSec=6min

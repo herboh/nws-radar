@@ -1,0 +1,12 @@
+{
+  "echo_saturation": 1.0,
+  "land": "#242725",
+  "shore": "#817f72",
+  "lakes": "#485856",
+  "roads": "#48483e",
+  "states": "#767466",
+  "text": "#eee6cf",
+  "secondary": "#c2bca6",
+  "panel": "#1c201f",
+  "accent": "#b5c692"
+}

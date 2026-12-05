@@ -1,0 +1,10 @@
+[Unit]
+Description=Check NOAA for new KRAX radar scans every two minutes
+
+[Timer]
+OnCalendar=*-*-* *:0/2:00
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
