@@ -2,11 +2,13 @@
 
 Ten-frame radar loops for three views. Each has a self-refreshing HTML widget and an animated GIF for dashboards and Quickshell.
 
-| View | Widget | GIF |
+Run a refresh to generate these files in your checkout.
+
+| View | Local widget | Local GIF |
 | --- | --- | --- |
-| Central North Carolina | [Open](output/live/index.html) | [GIF](output/live/radar.gif) |
-| Research Triangle | [Open](output/live/triangle/index.html) | [GIF](output/live/triangle/radar.gif) |
-| New Orleans to New York City | [Open](output/live/southeast/index.html) | [GIF](output/live/southeast/radar.gif) |
+| Central North Carolina | `output/live/index.html` | `output/live/radar.gif` |
+| Research Triangle | `output/live/triangle/index.html` | `output/live/triangle/radar.gif` |
+| New Orleans to New York City | `output/live/southeast/index.html` | `output/live/southeast/radar.gif` |
 
 Each frame shows its Eastern observation time and NOAA’s dBZ legend. The newest frame holds for 1.4 seconds.
 
@@ -16,6 +18,7 @@ The live path uses Python 3.11+ with Pillow 10.1+ and system timezone data. Run 
 
 ```sh
 python live_radar.py --view all
+xdg-open output/live/index.html
 systemctl --user link "$PWD/systemd/nws-radar.service" "$PWD/systemd/nws-radar.timer"
 systemctl --user enable --now nws-radar.timer
 systemctl --user list-timers nws-radar.timer
@@ -71,5 +74,6 @@ Render an archived UTC day with `python live_radar.py --view triangle --replay Y
 python -m unittest discover -s tests -v
 systemctl --user status nws-radar.timer
 python -c 'from PIL import Image; im = Image.open("output/live/radar.gif"); print(im.n_frames, im.info["comment"])'
-systemctl --user disable --now nws-radar.timer  # stop future refreshes
 ```
+
+To stop future refreshes, run `systemctl --user disable --now nws-radar.timer`.
